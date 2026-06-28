@@ -157,12 +157,46 @@ OS-specific, which is why the trait seam exists from day one.
 ## Build from source
 
 ```sh
+git clone https://github.com/mohhakami/quillca && cd quillca
 cargo build --release        # needs: rust, libGL (mesa or nvidia), libX11 + the usual X libs
 cargo build --release --features portal   # also build the Wayland/PipeWire backend (when available)
 ```
 
 The release profile is tuned for size and speed (`lto`, `opt-level=3`, `codegen-units=1`,
-`panic=abort`, `strip`).
+`panic=abort`, `strip`). The binary lands at `target/release/quillca`.
+
+### Run it after building
+
+Run the binary straight from the build tree — no install needed:
+
+```sh
+./target/release/quillca                      # click a window to mirror it
+./target/release/quillca --probe              # check this machine works
+./target/release/quillca --list               # list capturable windows
+./target/release/quillca --title Firefox --opacity 0.85
+./target/release/quillca --id 0x04e00003 --fps 30
+./target/release/quillca --help               # all flags
+```
+
+(All flags and runtime controls are in [Usage](#usage) above — they're identical whether you run the
+built binary, a `cargo install` copy, or the AUR package.)
+
+For convenience, put it on your `PATH` so you can just type `quillca`:
+
+```sh
+cargo install --path .        # installs to ~/.cargo/bin/quillca  (ensure ~/.cargo/bin is on PATH)
+# then:
+quillca --title mpv
+```
+
+Optional — install system-wide with the desktop launcher + icon (so it shows in your app menu), the
+same paths the AUR package uses:
+
+```sh
+sudo install -Dm755 target/release/quillca            /usr/bin/quillca
+sudo install -Dm644 packaging/quillca.desktop         /usr/share/applications/quillca.desktop
+sudo install -Dm644 assets/quillca.svg                /usr/share/icons/hicolor/scalable/apps/quillca.svg
+```
 
 ## Known notes
 
