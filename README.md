@@ -110,15 +110,16 @@ quillca --probe
 Windows hands apps a free live thumbnail (the DWM API OnTopReplica uses). Linux has no single
 equivalent, so Quillca uses the right native primitives, behind one `Capturer` seam:
 
-- **X11 / Xwayland (now):** `XCompositeNameWindowPixmap` gives the source's offscreen pixmap;
-  **MIT-SHM** (`shm_get_image`) copies it into a shared-memory segment — no socket round-trip — which we
-  upload to a GL texture. **XDamage** tells us exactly when the source changed, and we only re-copy then
-  (and re-arm damage at render time, so events collapse to the render rate). An idle source ⇒ no events
-  ⇒ no redraws ⇒ **0% CPU**.
+- **X11 / Xwayland (now):** `XCompositeNameWindowPixmap` names the source's offscreen pixmap; **DRI3**
+  (`buffers_from_pixmap`) hands us its **GPU dma-buf**, which we import as an `EGLImage` and bind to a
+  texture — **zero-copy, no GPU→CPU readback**. **XDamage** tells us exactly when the source changed, and
+  we re-import only then (re-arming damage at render time, so events collapse to the render rate). Idle
+  source ⇒ no events ⇒ no redraws ⇒ **0% CPU**. (A CPU **MIT-SHM** readback path is the fallback for
+  buffers that can't be imported.)
 - **Wayland-native (opt-in `--features portal`):** xdg-desktop-portal ScreenCast + PipeWire, for windows
   the X11 path can't see.
 
-Rendering is one shared **GLX** GL context (`glow`) with an `egui` overlay for the controls — no GTK,
+Rendering is one shared **EGL** GL context (`glow`) with an `egui` overlay for the controls — no GTK,
 no Qt, no webview. The app's own window is always an **X11/Xwayland client** (winit forced to X11) so
 `_NET_WM_STATE_ABOVE` (always-on-top) and input pass-through work reliably even on GNOME/Wayland, where a
 native Wayland client can't request always-on-top.
@@ -127,17 +128,16 @@ native Wayland client can't request always-on-top.
 
 Measured on the dev box (NVIDIA RTX 4090, GNOME/Xwayland, release build):
 
-| Scenario | CPU | Notes |
-|----------|-----|-------|
-| Any source, **idle** (no change) | **0%** | damage-driven; the event loop sleeps |
-| 1280×720 video @ 60 fps | ~2–4% | typical case |
-| **5120×2880 (5K) game** @ `--fps 1` | **0.8%** | `--fps` directly bounds cost |
-| 5K game @ `--fps 15` | ~12% | |
-| 5K game @ `--fps 60` | ~19% | 14.7 MP re-uploaded 60×/s — worst case |
+| Metric | Value |
+|--------|-------|
+| capture cost / frame (5K source) | **~0.2 ms** (zero-copy dma-buf; the CPU-readback fallback was ~14 ms) |
+| idle (source not changing) | **0% CPU** — damage-driven, event loop sleeps |
+| active mirror | tracks the source's update rate, bounded by `--fps` |
+| binary | ~5.9 MB (stripped, LTO) |
 
-Binary ~5.9 MB (stripped, LTO). RSS is the NVIDIA GL driver baseline (~100 MB on this box) plus two
-buffers (shm + texture) that scale with the **source** resolution — a few MB for normal windows, ~120 MB
-for a 5K source. On Mesa (Intel/AMD) the baseline is much lower. Profiling notes: [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+RSS is the NVIDIA GL driver baseline (~100 MB on this box) plus the GL texture; on Mesa (Intel/AMD) the
+baseline is far smaller. The mirror's frame rate follows how often the **source** actually repaints (an
+occluded/background window updates slowly by design). Profiling notes: [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ### Design philosophy
 
@@ -185,12 +185,13 @@ To type just `quillca` from anywhere: `cargo install --path .` (puts it on your 
 
 ## Notes & rationale
 
-- **Why GLX, not EGL, on X11?** On NVIDIA's proprietary driver, `eglGetDisplay(EGL_DEFAULT_DISPLAY)`
-  falls back to Mesa → llvmpipe (software); GLX routes to the NVIDIA vendor for true hardware acceleration.
-- **Why MIT-SHM, not `GLX_EXT_texture_from_pixmap`?** The zero-copy texture-from-pixmap path renders
-  **black** for composite window pixmaps under NVIDIA-Xwayland, so the shared-memory copy is the portable
-  path that works on every driver. (EGL+dmabuf is reserved for the Wayland backend.)
-- **NVIDIA + Xwayland** prints a harmless `Xlib: extension "NV-GLX" missing` flood; Quillca filters it
-  out of normal runs (use `--debug` to see raw stderr). It does not occur on a native X11 session.
+- **EGL must use the X11 *platform* display.** `eglGetDisplay(EGL_DEFAULT_DISPLAY)` falls back to Mesa →
+  llvmpipe (software) on NVIDIA; `eglGetPlatformDisplay(EGL_PLATFORM_X11, …)` selects the NVIDIA vendor
+  for true hardware acceleration.
+- **`GLX_EXT_texture_from_pixmap` doesn't work here** (renders black for composite window pixmaps under
+  NVIDIA-Xwayland), so capture uses **DRI3 dma-buf → EGLImage** instead — also zero-copy, and it works.
+- **No portal prompt:** move/resize use a plain `ConfigureWindow` (not the WM interactive-move that
+  Mutter drives through RemoteDesktop), and there are no global input grabs — so GNOME/Wayland never
+  shows "Remote Desktop / Allow Remote Interaction".
 - A few **native-Wayland-only** windows aren't visible to the X11 backend until you build the `portal`
   feature.

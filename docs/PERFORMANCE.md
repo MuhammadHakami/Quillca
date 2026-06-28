@@ -5,6 +5,10 @@ small, predictable memory footprint. This documents what was measured and the op
 
 ## How capture stays cheap
 
+- **Zero-copy GPU capture (DRI3 dma-buf).** The source window's GPU buffer is imported as an `EGLImage`
+  and bound to a texture — **no GPU→CPU readback**. Measured capture cost: **~0.2 ms/frame for a 5K
+  source** (the earlier MIT-SHM CPU-readback fallback was ~14 ms — that's the difference between a smooth
+  mirror and ~18 fps). EGL uses the X11 *platform* display so it runs on the NVIDIA GPU, not llvmpipe.
 - **Damage-driven, not polled.** An X11 reader thread blocks on `wait_for_event`; the winit loop sleeps
   on `ControlFlow::Wait` until a real event arrives. No source change ⇒ no wakeups ⇒ 0% CPU.
 - **Damage re-armed at render time.** We call `XDamageSubtract` when we render, not on every
@@ -52,9 +56,10 @@ awk '/VmRSS/{print $2}' /proc/$P/status
 Heavier tools: `perf stat -p <pid>`, `heaptrack ./target/release/quillca ...`,
 `valgrind --tool=massif`.
 
-## Known further optimizations (not yet done)
+## Notes / further optimizations
 
-- **Damage-region partial upload.** Use `ReportLevel::RawRectangles` + `shm_get_image` of just the
-  changed rectangle + `glTexSubImage2D` of that sub-region. Biggest win for large, partially-updating
-  sources (e.g. a 5K window where only a small area animates).
-- **PBO double-buffering** for the upload, to overlap copy and draw.
+- The mirror's frame rate follows the **source's composite damage rate**. A foreground, actively
+  repainting window updates fast; an occluded/background window is throttled by the compositor — that's
+  the source's cadence, not Quillca's cost (capture is ~0.2 ms either way).
+- **dma-buf import per damage** re-fetches the buffer fd each changed frame (cheap). A future tweak could
+  detect a stable single-buffer source and skip the re-import entirely.
