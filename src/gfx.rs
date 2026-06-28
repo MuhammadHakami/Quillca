@@ -57,11 +57,10 @@ impl Gfx {
         self.gl.clone()
     }
 
-    /// Wrap an X11 pixmap as a GLXPixmap + GL texture. Returns (glxpixmap, texture, y_inverted).
-    pub fn import(&mut self, x_pixmap: u32, has_alpha: bool) -> R<(u64, glow::Texture, bool)> {
-        let (glxpix, y_inv) = self.glx.create_pixmap(x_pixmap, has_alpha)?;
+    /// Create an empty GL texture for a captured source.
+    pub fn create_texture(&self) -> R<glow::Texture> {
         let gl = self.gl.as_ref().ok_or("gl not initialized")?;
-        let tex = unsafe {
+        unsafe {
             let t = gl.create_texture()?;
             gl.bind_texture(glow::TEXTURE_2D, Some(t));
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
@@ -69,35 +68,33 @@ impl Gfx {
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
             gl.bind_texture(glow::TEXTURE_2D, None);
-            t
-        };
-        Ok((glxpix, tex, y_inv))
-    }
-
-    /// Rebind a pixmap's current contents to its texture (call each frame for live updates).
-    pub fn refresh(&self, glxpix: u64, tex: glow::Texture, was_bound: bool) {
-        if let Some(gl) = &self.gl {
-            unsafe {
-                gl.active_texture(glow::TEXTURE0);
-                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-            }
+            Ok(t)
         }
-        if was_bound {
-            self.glx.release_tex(glxpix);
+    }
+
+    /// Upload BGRA pixel data (X11 ZPixmap byte order on little-endian) into a texture.
+    pub fn upload_bgra(&self, tex: glow::Texture, w: i32, h: i32, data: &[u8]) {
+        let Some(gl) = &self.gl else { return };
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                w,
+                h,
+                0,
+                glow::BGRA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(data)),
+            );
         }
-        self.glx.bind_tex(glxpix);
     }
 
-    /// Release a pixmap's texture binding (before destroying it).
-    pub fn release(&self, glxpix: u64) {
-        self.glx.release_tex(glxpix);
-    }
-
-    pub fn destroy_capture(&self, glxpix: u64, tex: glow::Texture) {
+    pub fn delete_texture(&self, tex: glow::Texture) {
         if let Some(gl) = &self.gl {
             unsafe { gl.delete_texture(tex) };
         }
-        self.glx.destroy_pixmap(glxpix);
     }
 
     /// Clear the framebuffer to transparent and enable blending. Call once per frame.

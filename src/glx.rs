@@ -13,6 +13,7 @@ pub type GLXContext = *mut c_void;
 pub type GLXDrawable = std::ffi::c_ulong;
 pub type XID = std::ffi::c_ulong;
 
+// Matches Xutil.h XVisualInfo exactly (we only read visualid + depth, but keep the layout honest).
 #[repr(C)]
 struct XVisualInfo {
     visual: *mut c_void,
@@ -23,9 +24,8 @@ struct XVisualInfo {
     red_mask: std::ffi::c_ulong,
     green_mask: std::ffi::c_ulong,
     blue_mask: std::ffi::c_ulong,
-    bits_per_rgb: c_int,
     colormap_size: c_int,
-    map_entries: c_int,
+    bits_per_rgb: c_int,
 }
 
 // GLX constants (subset we use).
@@ -49,16 +49,11 @@ const GLX_TEXTURE_2D_BIT_EXT: c_int = 0x0002;
 const GLX_TEXTURE_TARGET_EXT: c_int = 0x20D6;
 const GLX_TEXTURE_2D_EXT: c_int = 0x20DC;
 const GLX_TEXTURE_FORMAT_EXT: c_int = 0x20D5;
-const GLX_TEXTURE_FORMAT_RGBA_EXT: c_int = 0x20DA;
 const GLX_TEXTURE_FORMAT_RGB_EXT: c_int = 0x20D9;
-const GLX_FRONT_LEFT_EXT: c_int = 0x20DE;
-const GLX_Y_INVERTED_EXT: c_int = 0x20D4;
 const GL_RENDERER: c_int = 0x1F01;
 const TRUE: c_int = 1;
 const NONE: c_int = 0;
 
-type BindFn = unsafe extern "C" fn(Display, GLXDrawable, c_int, *const c_int);
-type ReleaseFn = unsafe extern "C" fn(Display, GLXDrawable, c_int);
 type GetStringFn = unsafe extern "C" fn(c_int) -> *const u8;
 
 const GLX_VENDOR: c_int = 1;
@@ -67,7 +62,6 @@ const GLX_VENDOR: c_int = 1;
 unsafe extern "C" {
     fn glXQueryVersion(dpy: Display, maj: *mut c_int, min: *mut c_int) -> c_int;
     fn glXChooseFBConfig(dpy: Display, screen: c_int, attribs: *const c_int, n: *mut c_int) -> *mut GLXFBConfig;
-    fn glXGetFBConfigAttrib(dpy: Display, cfg: GLXFBConfig, attr: c_int, val: *mut c_int) -> c_int;
     fn glXGetVisualFromFBConfig(dpy: Display, cfg: GLXFBConfig) -> *mut XVisualInfo;
     fn glXCreateNewContext(dpy: Display, cfg: GLXFBConfig, ty: c_int, share: GLXContext, direct: c_int) -> GLXContext;
     fn glXDestroyContext(dpy: Display, ctx: GLXContext);
@@ -87,6 +81,7 @@ unsafe extern "C" {
     fn XDefaultScreen(dpy: Display) -> c_int;
     fn XSetErrorHandler(handler: XErrorHandler) -> XErrorHandler;
     fn XSync(dpy: Display, discard: c_int) -> c_int;
+    fn XFree(data: *mut c_void) -> c_int;
 }
 
 unsafe extern "C" fn quiet_error_handler(_dpy: Display, _ev: *mut c_void) -> c_int {
@@ -103,8 +98,6 @@ pub struct Glx {
     screen: c_int,
     ctx: GLXContext,
     pub visual_id: u32,
-    bind: BindFn,
-    release: ReleaseFn,
     fbc_rgb: Option<GLXFBConfig>,
     fbc_rgba: Option<GLXFBConfig>,
 }
@@ -126,9 +119,7 @@ impl Glx {
             if ctx.is_null() {
                 return Err("glXCreateNewContext failed".into());
             }
-            let bind = load::<BindFn>("glXBindTexImageEXT")?;
-            let release = load::<ReleaseFn>("glXReleaseTexImageEXT")?;
-            Ok(Glx { dpy, screen, ctx, visual_id, bind, release, fbc_rgb: None, fbc_rgba: None })
+            Ok(Glx { dpy, screen, ctx, visual_id, fbc_rgb: None, fbc_rgba: None })
         }
     }
 
@@ -153,44 +144,8 @@ impl Glx {
         unsafe { glXSwapBuffers(self.dpy, window as GLXDrawable) };
     }
 
-    /// Wrap an X11 pixmap as a GLXPixmap suitable for texture binding. Returns (glxpixmap, y_inverted).
-    pub fn create_pixmap(&mut self, pixmap: u32, has_alpha: bool) -> Result<(u64, bool), String> {
-        let fbc = self.pixmap_fbconfig(has_alpha)?;
-        let fmt = if has_alpha { GLX_TEXTURE_FORMAT_RGBA_EXT } else { GLX_TEXTURE_FORMAT_RGB_EXT };
-        let attrs = [
-            GLX_TEXTURE_TARGET_EXT, GLX_TEXTURE_2D_EXT,
-            GLX_TEXTURE_FORMAT_EXT, fmt,
-            NONE,
-        ];
-        let glxpix = unsafe { glXCreatePixmap(self.dpy, fbc, pixmap as XID, attrs.as_ptr()) };
-        if glxpix == 0 {
-            return Err("glXCreatePixmap failed".into());
-        }
-        let y_inv = unsafe { fbconfig_attr(self.dpy, fbc, GLX_Y_INVERTED_EXT) } != 0;
-        Ok((glxpix, y_inv))
-    }
-
-    /// Bind the pixmap's current contents to the currently-bound GL_TEXTURE_2D.
-    pub fn bind_tex(&self, glxpix: u64) {
-        unsafe { (self.bind)(self.dpy, glxpix as GLXDrawable, GLX_FRONT_LEFT_EXT, std::ptr::null()) };
-    }
-
-    pub fn release_tex(&self, glxpix: u64) {
-        unsafe { (self.release)(self.dpy, glxpix as GLXDrawable, GLX_FRONT_LEFT_EXT) };
-    }
-
-    pub fn destroy_pixmap(&self, glxpix: u64) {
-        unsafe { glXDestroyPixmap(self.dpy, glxpix as GLXDrawable) };
-    }
-
     pub fn server_vendor(&self) -> String {
         unsafe { cstr(glXQueryServerString(self.dpy, self.screen, GLX_VENDOR)) }
-    }
-
-    /// Functional test: can we actually obtain a bind-to-texture pixmap fbconfig? (More reliable than
-    /// the GLX extension string, which under NVIDIA-Xwayland reports the indirect "SGI" server.)
-    pub fn has_texture_from_pixmap(&mut self) -> bool {
-        self.pixmap_fbconfig(false).is_ok() || self.pixmap_fbconfig(true).is_ok()
     }
 
     /// GL_RENDERER string. Uses a throwaway context built from the *pixmap* fbconfig so the drawable
@@ -292,15 +247,18 @@ fn choose_window_fbconfig(dpy: Display, screen: c_int) -> Result<(GLXFBConfig, u
             }
             let depth = (*vi).depth;
             let vid = (*vi).visualid as u32;
+            XFree(vi as *mut c_void);
             if chosen_vid == 0 {
                 chosen = cfg;
                 chosen_vid = vid;
             }
             if depth == 32 {
-                // ponytail: XVisualInfo leaked (a few at startup); add XFree if it ever matters.
-                return Ok((cfg, vid));
+                chosen = cfg;
+                chosen_vid = vid;
+                break;
             }
         }
+        XFree(list as *mut c_void);
         Ok((chosen, chosen_vid))
     }
 }
@@ -311,21 +269,9 @@ unsafe fn first_fbconfig(dpy: Display, screen: c_int, attribs: &[c_int]) -> Opti
     if list.is_null() || n == 0 {
         return None;
     }
-    Some(unsafe { *list })
-}
-
-unsafe fn fbconfig_attr(dpy: Display, cfg: GLXFBConfig, attr: c_int) -> c_int {
-    let mut v = 0;
-    unsafe { glXGetFBConfigAttrib(dpy, cfg, attr, &mut v) };
-    v
-}
-
-unsafe fn load<T>(name: &str) -> Result<T, String> {
-    let c = CString::new(name).unwrap();
-    match unsafe { glXGetProcAddressARB(c.as_ptr() as *const u8) } {
-        Some(f) => Ok(unsafe { std::mem::transmute_copy::<_, T>(&f) }),
-        None => Err(format!("GLX missing {name} (GLX_EXT_texture_from_pixmap unsupported)")),
-    }
+    let cfg = unsafe { *list }; // the FBConfig handle stays valid after freeing the array
+    unsafe { XFree(list as *mut c_void) };
+    Some(cfg)
 }
 
 unsafe fn cstr(p: *const u8) -> String {

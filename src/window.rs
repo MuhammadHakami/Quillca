@@ -21,6 +21,12 @@ pub struct ReplicaState {
     pub crop_mode: bool,
     pub crop_anchor: Option<(f32, f32)>,
     pub last_draw: Instant,
+    /// Damage arrived but we throttled the redraw to honor --fps; a deferred redraw is due.
+    pub pending: bool,
+    /// egui asked to repaint at this instant (widget animations); folded into the wakeup schedule.
+    pub repaint_at: Option<Instant>,
+    /// Last height enforce_aspect requested, to avoid fighting a WM that refuses it.
+    pub aspect_req_h: u32,
 }
 
 impl ReplicaState {
@@ -33,6 +39,9 @@ impl ReplicaState {
             crop_mode: false,
             crop_anchor: None,
             last_draw: Instant::now(),
+            pending: false,
+            repaint_at: None,
+            aspect_req_h: 0,
         }
     }
 }

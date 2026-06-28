@@ -2,10 +2,10 @@
 //! everything from one winit event loop. X11 damage/configure/destroy events arrive via an
 //! `EventLoopProxy` from a reader thread, so the loop sleeps (≈0% CPU) until something actually changes.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalSize};
+use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
@@ -37,6 +37,14 @@ pub fn run(opts: Options) -> R<()> {
     let xconn = Xconn::connect()?;
     let _ = xconn.grab_hotkeys();
 
+    // Resolve targets (including interactive click-to-pick) BEFORE spawning the reader thread.
+    // Two threads waiting on one x11rb connection would race for the ButtonPress and the pick would
+    // hang — so do all picking here, single-threaded, then hand concrete ids to the app.
+    let targets = resolve_targets(&xconn, &opts)?;
+    if targets.is_empty() {
+        return Err("no window selected to replicate (try --list, or click one)".into());
+    }
+
     let mut builder = EventLoop::<UserEvent>::with_user_event();
     builder.with_x11();
     let event_loop = builder.build()?;
@@ -59,14 +67,37 @@ pub fn run(opts: Options) -> R<()> {
         });
     }
 
-    let mut app = App::new(xconn, opts);
+    let mut app = App::new(xconn, opts, targets);
     event_loop.run_app(&mut app)?;
     Ok(())
+}
+
+/// Resolve CLI targets to concrete (id, title, size), de-duplicated. Runs before the event loop so
+/// interactive picking owns the X connection alone.
+fn resolve_targets(xconn: &Xconn, opts: &Options) -> R<Vec<(u32, String, (u32, u32))>> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for t in &opts.targets {
+        let id = match t {
+            Target::Id(id) => Some(*id),
+            Target::Title(s) => xconn.resolve_title(s),
+            Target::Pick => xconn.pick()?,
+        };
+        let Some(id) = id else { continue };
+        if !seen.insert(id) {
+            continue;
+        }
+        let (w, h) = xconn.geometry(id).unwrap_or((640, 400));
+        out.push((id, xconn.title(id), (w as u32, h as u32)));
+    }
+    Ok(out)
 }
 
 struct App {
     xconn: Xconn,
     opts: Options,
+    targets: Vec<(u32, String, (u32, u32))>,
+    frame_interval: Duration,
     gfx: Option<Gfx>,
     painter: Option<egui_glow::Painter>,
     replicas: Vec<Replica>,
@@ -75,10 +106,13 @@ struct App {
 }
 
 impl App {
-    fn new(xconn: Xconn, opts: Options) -> App {
+    fn new(xconn: Xconn, opts: Options, targets: Vec<(u32, String, (u32, u32))>) -> App {
+        let frame_interval = Duration::from_secs_f64(1.0 / opts.fps.max(1) as f64);
         App {
             xconn,
             opts,
+            targets,
+            frame_interval,
             gfx: None,
             painter: None,
             replicas: Vec::new(),
@@ -104,10 +138,7 @@ impl App {
         let gfx = Gfx::new(dpy, screen)?;
         self.compositor_active = capture::x11::compositor_active(&self.xconn.conn);
 
-        let targets = self.resolve_targets()?;
-        if targets.is_empty() {
-            return Err("no window selected to replicate (try --list, or click one)".into());
-        }
+        let targets = std::mem::take(&mut self.targets); // pre-resolved in run()
 
         // Window shells first (no sources yet — those need a current GL context).
         if self.opts.grid {
@@ -132,7 +163,7 @@ impl App {
         self.painter = Some(painter);
 
         // Now import the captures (needs a current GL context).
-        let gfx = self.gfx.as_mut().unwrap();
+        let gfx = self.gfx.as_ref().unwrap();
         for (i, (id, _, _)) in targets.iter().enumerate() {
             let src = Source::new(self.xconn.conn.clone(), gfx, *id, self.compositor_active)?;
             let slot = if self.opts.grid { 0 } else { i };
@@ -150,26 +181,6 @@ impl App {
         Ok(())
     }
 
-    /// Resolve CLI targets to concrete (id, title, size), de-duplicated.
-    fn resolve_targets(&self) -> R<Vec<(u32, String, (u32, u32))>> {
-        let mut out = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for t in &self.opts.targets {
-            let id = match t {
-                Target::Id(id) => Some(*id),
-                Target::Title(s) => self.xconn.resolve_title(s),
-                Target::Pick => self.xconn.pick()?,
-            };
-            let Some(id) = id else { continue };
-            if !seen.insert(id) {
-                continue;
-            }
-            let (w, h) = self.xconn.geometry(id).unwrap_or((640, 400));
-            out.push((id, self.xconn.title(id), (w as u32, h as u32)));
-        }
-        Ok(out)
-    }
-
     fn index_of(&self, id: WindowId) -> Option<usize> {
         self.replicas.iter().position(|r| r.window.id() == id)
     }
@@ -185,13 +196,21 @@ impl App {
         let size = self.replicas[idx].window.inner_size();
         let fb = (size.width.max(1) as i32, size.height.max(1) as i32);
         gfx.begin(fb);
-        let cells = self.replicas[idx].cells(fb);
         {
             let r = &mut self.replicas[idx];
             let (region, opacity) = (r.state.region, r.state.opacity);
-            for (s, vp) in r.sources.iter_mut().zip(cells.iter()) {
-                s.refresh(gfx);
-                gfx.draw_tex(*vp, s.texture, region, opacity, s.y_inverted);
+            if r.sources.len() <= 1 {
+                // Default path: one source fills the window — no per-frame Vec allocation.
+                if let Some(s) = r.sources.first_mut() {
+                    let _ = s.capture(gfx);
+                    gfx.draw_tex((0, 0, fb.0, fb.1), s.texture, region, opacity, s.y_inverted);
+                }
+            } else {
+                let cells = r.cells(fb); // grid mode (rare)
+                for (s, vp) in r.sources.iter_mut().zip(cells.iter()) {
+                    let _ = s.capture(gfx);
+                    gfx.draw_tex(*vp, s.texture, region, opacity, s.y_inverted);
+                }
             }
         }
 
@@ -202,9 +221,8 @@ impl App {
         let r = &mut self.replicas[idx];
         let raw = r.egui_state.take_egui_input(&r.window);
         let ctx = r.egui_ctx.clone();
-        let title = r.title.clone();
         ctx.begin_pass(raw);
-        let action = ui::build(&ctx, &mut r.state, &title);
+        let action = ui::build(&ctx, &mut r.state, r.title.as_str());
         let full = ctx.end_pass();
         r.egui_state.handle_platform_output(&r.window, full.platform_output);
         let prims = ctx.tessellate(full.shapes, full.pixels_per_point);
@@ -215,12 +233,16 @@ impl App {
             &full.textures_delta,
         );
         gfx.swap(r.window_xid);
-        r.state.last_draw = Instant::now();
-        if let Some(vp) = full.viewport_output.get(&egui::ViewportId::ROOT) {
-            if vp.repaint_delay.is_zero() {
-                r.window.request_redraw();
-            }
-        }
+        let now = Instant::now();
+        r.state.last_draw = now;
+        r.state.pending = false;
+        // Fold egui's requested repaint (widget animations) into our wakeup schedule.
+        r.state.repaint_at = full
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|vp| vp.repaint_delay)
+            .filter(|d| *d != Duration::MAX)
+            .map(|d| now + d);
         action
     }
 
@@ -285,19 +307,22 @@ impl App {
             cur.width as f32 / cur.height.max(1) as f32
         };
         let nh = (nw / aspect).clamp(60.0, 6000.0);
-        let _ = r.window.request_inner_size(LogicalSize::new(nw as f64, nh as f64));
+        // inner_size() is physical; resize in physical to stay correct on HiDPI.
+        let _ = r.window.request_inner_size(PhysicalSize::new(nw as u32, nh as u32));
         r.window.request_redraw();
     }
 
     fn enforce_aspect(&mut self, idx: usize) {
-        let r = &self.replicas[idx];
+        let r = &mut self.replicas[idx];
         if !r.state.aspect_lock || r.sources.len() != 1 {
             return;
         }
         let cur = r.window.inner_size();
         let aspect = r.sources[0].aspect();
         let want_h = (cur.width as f32 / aspect).round().max(1.0) as u32;
-        if (want_h as i32 - cur.height as i32).abs() > 2 {
+        // Don't re-request a height the WM already refused (prevents resize oscillation).
+        if (want_h as i32 - cur.height as i32).abs() > 2 && want_h != r.state.aspect_req_h {
+            r.state.aspect_req_h = want_h;
             let _ = r.window.request_inner_size(PhysicalSize::new(cur.width, want_h));
         }
     }
@@ -313,17 +338,26 @@ impl App {
         match ev {
             XEvent::DamageNotify(d) => {
                 if let Some(i) = self.replicas.iter().position(|r| r.has_source(d.drawable)) {
-                    for s in &self.replicas[i].sources {
+                    for s in self.replicas[i].sources.iter_mut() {
                         if s.window == d.drawable {
                             let _ = s.ack_damage();
+                            s.dirty = true; // re-copy on next render
                         }
                     }
-                    self.replicas[i].window.request_redraw();
+                    // Throttle to --fps: redraw now if enough time has passed, else defer (the
+                    // deferred redraw fires from about_to_wait via WaitUntil).
+                    let r = &mut self.replicas[i];
+                    if r.state.last_draw.elapsed() >= self.frame_interval {
+                        r.window.request_redraw();
+                        r.state.pending = false;
+                    } else {
+                        r.state.pending = true;
+                    }
                 }
             }
             XEvent::ConfigureNotify(c) => {
                 if let Some(i) = self.replicas.iter().position(|r| r.has_source(c.window)) {
-                    if let Some(gfx) = self.gfx.as_mut() {
+                    if let Some(gfx) = self.gfx.as_ref() {
                         let _ = gfx.make_current(self.replicas[i].window_xid);
                         for s in self.replicas[i].sources.iter_mut() {
                             if s.window == c.window && (s.width != c.width || s.height != c.height) {
@@ -414,7 +448,33 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        el.set_control_flow(ControlFlow::Wait);
+        // Fire any deferred redraws whose deadline has passed (fps throttle + egui animations);
+        // otherwise sleep until the soonest deadline, or indefinitely if nothing is pending (0% CPU).
+        let now = Instant::now();
+        let mut next: Option<Instant> = None;
+        for r in &mut self.replicas {
+            if r.state.pending {
+                let dl = r.state.last_draw + self.frame_interval;
+                if now >= dl {
+                    r.window.request_redraw();
+                    r.state.pending = false;
+                } else {
+                    next = Some(next.map_or(dl, |n| n.min(dl)));
+                }
+            }
+            if let Some(at) = r.state.repaint_at {
+                if now >= at {
+                    r.window.request_redraw();
+                    r.state.repaint_at = None;
+                } else {
+                    next = Some(next.map_or(at, |n| n.min(at)));
+                }
+            }
+        }
+        match next {
+            Some(t) => el.set_control_flow(ControlFlow::WaitUntil(t)),
+            None => el.set_control_flow(ControlFlow::Wait),
+        }
     }
 }
 

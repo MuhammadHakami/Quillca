@@ -1,0 +1,157 @@
+<div align="center">
+  <img src="assets/quillca.svg" width="120" alt="Quillca logo">
+
+  # Quillca
+
+  **A live, always-on-top replica of any window — picture-in-picture for your desktop.**
+
+  Linux · Rust · zero-copy · featherlight. A spiritual port of
+  [OnTopReplica](https://github.com/LorenzCK/OnTopReplica) (Windows) to Linux.
+
+  [Install](#install) · [Usage](#usage) · [How it works](#how-it-works) · [Build](#build-from-source)
+</div>
+
+---
+
+Quillca mirrors another window into a small, borderless, **always-on-top** window you can park
+anywhere — watch a render, a video, a build log, or a chat while you work in something else. The clone
+updates live and costs almost nothing: it binds the source's GPU pixmap straight to a texture
+(**zero copy**) and only repaints when the source actually changes (**~0% CPU when idle**).
+
+## Features
+
+- **Live always-on-top replica** of any X11/Xwayland window.
+- **Multiple replicas** — each in its own window, or **tiled together in one grid window**.
+- **Region crop** — show just part of the source, drag-to-select.
+- **Opacity**, **keep-aspect** (or free) resize, **click-through** (clicks pass to whatever's beneath).
+- **Pick by click**, by title substring, or by window id; list windows from the terminal.
+- **Global hotkeys**, a warm-themed hover control strip, and a `--probe` self-test.
+- **Zero runtime disk I/O** — no config files; everything is CLI flags + live controls, state in memory.
+- Tiny dependency set, no GTK/Qt, no webview. Runs from the terminal or your app menu.
+
+## Install
+
+### Arch Linux (AUR)
+
+```sh
+paru -S quillca      # or: yay -S quillca
+```
+
+(Packaging lives in [`packaging/`](packaging/): a source `PKGBUILD` + `.SRCINFO`, with notes for a
+`quillca-git` VCS variant.)
+
+### From source
+
+```sh
+cargo install --path .        # or: cargo build --release  →  target/release/quillca
+```
+
+## Usage
+
+Run with no arguments and **click the window you want to mirror**:
+
+```sh
+quillca
+```
+
+Or name targets explicitly (repeatable):
+
+```sh
+quillca --list                          # list capturable windows (id, size, title)
+quillca --title "Firefox"               # mirror first window whose title contains "Firefox"
+quillca --id 0x04e00003 --opacity 0.85  # mirror by id, 85% opacity
+quillca --title mpv --title Discord --grid     # two sources tiled in one window
+quillca --title Logs --region 0,0,1,0.2 --click-through   # crop to the top strip, click through
+```
+
+### Options
+
+| Flag | Meaning |
+|------|---------|
+| `--id <xid>` / `--title <substr>` / `--pick` | choose source(s); repeatable. Default: click-to-pick |
+| `--backend auto\|x11\|portal` | capture backend (default `auto` → x11) |
+| `--fps <n>` | redraw-rate hint (default 60; capture is damage-driven regardless) |
+| `--opacity <0..1>` | window opacity |
+| `--region x,y,w,h` | crop to a normalized sub-rectangle of the source |
+| `--grid` | tile all targets inside one window |
+| `--click-through` | clicks pass through to the window beneath |
+| `--no-aspect` | allow free resize (default keeps the source's aspect ratio) |
+| `--list` / `--probe` | list windows / test which backends work here, then exit |
+| `--debug` | log to stderr (also disables the NV-GLX noise filter) |
+
+### Controls (per replica window)
+
+| Action | Result |
+|--------|--------|
+| hover | show the control strip (opacity, aspect, crop, reset, close) |
+| drag | move the window |
+| scroll | resize (keeps aspect unless `--no-aspect`) |
+| `Esc` / `q` | close this replica |
+| **Super+Shift+C** | toggle click-through (global) |
+| **Super+Shift+Q** | quit all replicas (global) |
+
+Check your machine before reporting issues:
+
+```sh
+quillca --probe
+```
+
+## How it works
+
+Windows hands apps a free live thumbnail (the DWM API OnTopReplica uses). Linux has no single
+equivalent, so Quillca uses the right native primitive per environment, behind one `Capturer` seam:
+
+- **X11 / Xwayland (now):** `XCompositeNameWindowPixmap` gives the source's offscreen pixmap;
+  **`GLX_EXT_texture_from_pixmap`** binds it directly to a GL texture (no copy). **XDamage** events tell
+  us exactly when to repaint — so an idle source means no events, no redraws, ~0% CPU.
+- **Wayland-native (opt-in `--features portal`):** xdg-desktop-portal ScreenCast + PipeWire, for windows
+  the X11 path can't see.
+
+The app's own window is always an **X11/Xwayland client** (winit forced to X11) so `_NET_WM_STATE_ABOVE`
+(always-on-top) and input pass-through work reliably even on GNOME/Wayland, where a native Wayland client
+can't request always-on-top. Rendering is one shared GL context (`glow`) with an `egui` overlay for the
+controls — no GTK, no Qt, no webview.
+
+> **Why GLX, not EGL, on X11?** On NVIDIA's proprietary driver, `eglGetDisplay(EGL_DEFAULT_DISPLAY)`
+> falls back to Mesa → **llvmpipe (software)**. GLX routes to the NVIDIA vendor and gives true hardware
+> acceleration, and `GLX_EXT_texture_from_pixmap` is the proven zero-copy primitive. (EGL is reserved for
+> the future Wayland/PipeWire dmabuf path.)
+
+### Design philosophy
+
+Minimal I/O (ideally zero at runtime), minimal footprint, all-Rust, and the fewest dependencies that
+don't mean reinventing system primitives. The hot path does **no allocations and no disk access**; the
+event loop sleeps until the source changes.
+
+## Platforms
+
+| Platform | Status |
+|----------|--------|
+| Linux X11 / Xwayland | ✅ supported (milestone 1) |
+| Linux Wayland-native | ⏳ `--features portal` (PipeWire) |
+| Windows | 🗺️ milestone 2 — `Windows.Graphics.Capture` behind the same `Capturer` trait |
+| macOS | 🗺️ milestone 2 — `ScreenCaptureKit` |
+
+The stack (`winit` + `glow` + `egui`) is already cross-platform; only the capture backend is
+OS-specific, which is why the trait seam exists from day one.
+
+## Build from source
+
+```sh
+cargo build --release        # needs: rust, libGL (mesa or nvidia), libX11 + the usual X libs
+cargo build --release --features portal   # also build the Wayland/PipeWire backend (when available)
+```
+
+The release profile is tuned for size and speed (`lto`, `opt-level=3`, `codegen-units=1`,
+`panic=abort`, `strip`).
+
+## Known notes
+
+- **NVIDIA + Xwayland** prints a harmless `Xlib: extension "NV-GLX" missing` flood; Quillca filters it
+  out of normal runs (use `--debug` to see raw stderr). It does not occur on a native X11 session.
+- A few **native-Wayland-only** windows aren't visible to the X11 backend until you build the `portal`
+  feature.
+
+## License
+
+[Apache-2.0](LICENSE). Contributions welcome.

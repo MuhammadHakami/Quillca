@@ -30,26 +30,20 @@ pub fn probe() -> R<()> {
         env("DISPLAY")
     );
 
-    println!("\nX11 backend (GLX + texture-from-pixmap):");
+    println!("\nX11 backend (GLX render + MIT-SHM capture):");
+    println!("  MIT-SHM (capture)   : {}", yn(shm_available()));
     match glx::open_default() {
         Ok((dpy, screen)) => match Glx::new(dpy, screen) {
             Ok(mut g) => {
                 println!("  GLX server vendor   : {}", g.server_vendor());
-                let renderer = probe_renderer(&mut g).ok();
-                let tfp = g.has_texture_from_pixmap();
-                println!("  texture_from_pixmap : {}", yn(tfp));
-                match &renderer {
-                    Some(r) => {
+                match probe_renderer(&mut g) {
+                    Ok(r) => {
                         let hw = !r.to_lowercase().contains("llvmpipe") && !r.to_lowercase().contains("softpipe");
                         println!("  GL renderer         : {r}");
                         println!("  hardware accel      : {}", yn(hw));
-                        println!("  => zero-copy capture: {}", if tfp && hw { "SUPPORTED (hardware)" }
-                            else if tfp { "works but SOFTWARE (slow)" } else { "NOT supported" });
+                        println!("  => X11 capture      : {}", if hw { "WORKS (hardware compositing)" } else { "WORKS (software GL)" });
                     }
-                    None => {
-                        println!("  GL renderer         : (could not create a GL context)");
-                        println!("  => zero-copy capture: {}", if tfp { "fbconfig present, renderer unknown" } else { "NOT supported" });
-                    }
+                    Err(e) => println!("  GL renderer         : (could not create a GL context: {e})"),
                 }
             }
             Err(e) => println!("  GLX init failed: {e}"),
@@ -74,6 +68,16 @@ fn probe_renderer(g: &mut Glx) -> R<String> {
     let _ = conn.free_pixmap(pixmap);
     let _ = conn.flush();
     Ok(r)
+}
+
+fn shm_available() -> bool {
+    use x11rb::protocol::shm::ConnectionExt as _;
+    (|| -> R<bool> {
+        let (conn, _) = x11rb::rust_connection::RustConnection::connect(None)?;
+        conn.shm_query_version()?.reply()?;
+        Ok(true)
+    })()
+    .unwrap_or(false)
 }
 
 fn yn(b: bool) -> &'static str {
