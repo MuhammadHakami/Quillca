@@ -15,6 +15,7 @@ use crate::R;
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie {
         _NET_CLIENT_LIST,
+        _NET_CLIENT_LIST_STACKING,
         _NET_WM_NAME,
         UTF8_STRING,
         WM_NAME,
@@ -33,10 +34,6 @@ pub struct Xconn {
     pub conn: Arc<RustConnection>,
     pub root: Window,
     atoms: Atoms,
-    /// Keycode for 'q' (Super+Shift+Q = quit all).
-    pub quit_keycode: u8,
-    /// Keycode for 'c' (Super+Shift+C = toggle click-through).
-    pub ct_keycode: u8,
 }
 
 impl Xconn {
@@ -47,9 +44,7 @@ impl Xconn {
         conn.composite_query_version(0, 4)?.reply()?;
         conn.damage_query_version(1, 1)?.reply()?;
         let atoms = Atoms::new(&conn)?.reply()?;
-        let quit_keycode = keysym_to_keycode(&conn, 0x0071).unwrap_or(0); // XK_q
-        let ct_keycode = keysym_to_keycode(&conn, 0x0063).unwrap_or(0); // XK_c
-        Ok(Xconn { conn: Arc::new(conn), root, atoms, quit_keycode, ct_keycode })
+        Ok(Xconn { conn: Arc::new(conn), root, atoms })
     }
 
     /// All managed top-level windows (EWMH `_NET_CLIENT_LIST`).
@@ -59,6 +54,18 @@ impl Xconn {
             .get_property(false, self.root, self.atoms._NET_CLIENT_LIST, AtomEnum::WINDOW, 0, u32::MAX)?
             .reply()?;
         Ok(r.value32().map(|it| it.collect()).unwrap_or_default())
+    }
+
+    /// Print the capturable window list (id, size, title) to stdout.
+    pub fn print_list(&self) -> R<()> {
+        let mut wins = self.list()?;
+        wins.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        println!("{:<12}  {:>9}  {}", "ID", "SIZE", "TITLE");
+        for w in wins {
+            let title = if w.title.is_empty() { "(untitled)" } else { &w.title };
+            println!("0x{:08x}  {:>4}x{:<4}  {}", w.id, w.w, w.h, title);
+        }
+        Ok(())
     }
 
     pub fn list(&self) -> R<Vec<WinInfo>> {
@@ -103,87 +110,85 @@ impl Xconn {
             .map(|w| w.id)
     }
 
-    /// Block until the user clicks a window; returns its managed top-level id.
+    /// Block until the user clicks a window; returns its managed top-level id (None if cancelled).
     pub fn pick(&self) -> R<Option<u32>> {
-        // ponytail: default arrow cursor, no custom crosshair. Add a font cursor if users want it.
-        self.conn
-            .grab_pointer(false, self.root, EventMask::BUTTON_PRESS, GrabMode::ASYNC, GrabMode::ASYNC, NONE, NONE, CURRENT_TIME)?
+        use std::io::Write;
+        println!("quillca: click the window to mirror  (right-click to cancel)");
+        let _ = std::io::stdout().flush();
+
+        let cursor = self.crosshair_cursor().unwrap_or(NONE);
+        let grab = self
+            .conn
+            .grab_pointer(false, self.root, EventMask::BUTTON_PRESS, GrabMode::ASYNC, GrabMode::ASYNC, NONE, cursor, CURRENT_TIME)?
             .reply()?;
+        if grab.status != GrabStatus::SUCCESS {
+            if cursor != NONE {
+                let _ = self.conn.free_cursor(cursor);
+            }
+            return Err("could not grab the pointer to pick a window".into());
+        }
         let picked = loop {
-            match self.conn.wait_for_event()? {
-                x11rb::protocol::Event::ButtonPress(_) => break self.window_under_pointer()?,
-                _ => {}
+            if let x11rb::protocol::Event::ButtonPress(ev) = self.conn.wait_for_event()? {
+                break match ev.detail {
+                    1 => self.window_at(ev.root_x as i32, ev.root_y as i32), // left click picks
+                    _ => None,                                               // any other button cancels
+                };
             }
         };
         self.conn.ungrab_pointer(CURRENT_TIME)?;
-        self.conn.flush()?;
-        Ok(picked.map(|leaf| self.to_toplevel(leaf)))
-    }
-
-    fn window_under_pointer(&self) -> R<Option<Window>> {
-        let mut win = self.root;
-        loop {
-            let p = self.conn.query_pointer(win)?.reply()?;
-            if p.child == NONE {
-                return Ok(if win == self.root { None } else { Some(win) });
-            }
-            win = p.child;
-        }
-    }
-
-    /// Walk up from a leaf to the managed top-level (the one in the client list).
-    fn to_toplevel(&self, leaf: Window) -> Window {
-        let clients = self.client_list().unwrap_or_default();
-        let mut w = leaf;
-        loop {
-            if clients.contains(&w) {
-                return w;
-            }
-            match self.conn.query_tree(w).and_then(|c| Ok(c.reply())) {
-                Ok(Ok(t)) if t.parent != NONE && t.parent != self.root => w = t.parent,
-                _ => return w,
-            }
-        }
-    }
-
-    /// Grab Super+Shift+Q (quit) and Super+Shift+C (toggle click-through) on the root.
-    pub fn grab_hotkeys(&self) -> R<()> {
-        let m = ModMask::M4 | ModMask::SHIFT;
-        // ponytail: base combo only; add LOCK/NumLock variants if a user reports the hotkey dead.
-        for kc in [self.quit_keycode, self.ct_keycode] {
-            if kc != 0 {
-                self.conn.grab_key(true, self.root, m, kc, GrabMode::ASYNC, GrabMode::ASYNC)?;
-            }
+        if cursor != NONE {
+            let _ = self.conn.free_cursor(cursor);
         }
         self.conn.flush()?;
-        Ok(())
+        Ok(picked)
     }
-}
 
-/// Find the keycode that produces `keysym` (scans the keyboard mapping).
-fn keysym_to_keycode(conn: &RustConnection, keysym: u32) -> Option<u8> {
-    let setup = conn.setup();
-    let min = setup.min_keycode;
-    let max = setup.max_keycode;
-    let map = conn.get_keyboard_mapping(min, max - min + 1).ok()?.reply().ok()?;
-    let per = map.keysyms_per_keycode as usize;
-    for (i, chunk) in map.keysyms.chunks(per).enumerate() {
-        if chunk.iter().any(|&k| k == keysym) {
-            return Some(min + i as u8);
+    /// Topmost managed window whose geometry contains (x, y) in root coordinates. Only ever returns
+    /// real, capturable client windows — never the InputOnly overlays games stack on the root.
+    fn window_at(&self, x: i32, y: i32) -> Option<u32> {
+        let mut wins = self.client_list_stacking();
+        if wins.is_empty() {
+            wins = self.client_list().unwrap_or_default();
         }
+        wins.iter().rev().copied().find(|&w| {
+            self.abs_geom(w)
+                .map(|(wx, wy, ww, wh)| x >= wx && x < wx + ww as i32 && y >= wy && y < wy + wh as i32)
+                .unwrap_or(false)
+        })
     }
-    None
+
+    /// Absolute (root-relative) position and size of a window.
+    fn abs_geom(&self, w: Window) -> Option<(i32, i32, u16, u16)> {
+        let g = self.conn.get_geometry(w).ok()?.reply().ok()?;
+        let t = self.conn.translate_coordinates(w, self.root, 0, 0).ok()?.reply().ok()?;
+        Some((t.dst_x as i32, t.dst_y as i32, g.width, g.height))
+    }
+
+    fn client_list_stacking(&self) -> Vec<Window> {
+        self.conn
+            .get_property(false, self.root, self.atoms._NET_CLIENT_LIST_STACKING, AtomEnum::WINDOW, 0, u32::MAX)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32().map(|it| it.collect()))
+            .unwrap_or_default()
+    }
+
+    /// A crosshair pointer cursor (from the standard "cursor" font) so picking is visually obvious.
+    fn crosshair_cursor(&self) -> Option<Cursor> {
+        let font = self.conn.generate_id().ok()?;
+        self.conn.open_font(font, b"cursor").ok()?;
+        let cursor = self.conn.generate_id().ok()?;
+        // XC_crosshair = 34 (glyph), 35 (mask); black on white.
+        self.conn
+            .create_glyph_cursor(cursor, font, font, 34, 35, 0, 0, 0, 0xffff, 0xffff, 0xffff)
+            .ok()?;
+        let _ = self.conn.close_font(font);
+        Some(cursor)
+    }
+
 }
 
 /// `--list` entry point.
 pub fn print_window_list() -> R<()> {
-    let x = Xconn::connect()?;
-    let mut wins = x.list()?;
-    wins.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
-    println!("{:<12}  {:>9}  {}", "ID", "SIZE", "TITLE");
-    for w in wins {
-        let title = if w.title.is_empty() { "(untitled)" } else { &w.title };
-        println!("0x{:08x}  {:>4}x{:<4}  {}", w.id, w.w, w.h, title);
-    }
-    Ok(())
+    Xconn::connect()?.print_list()
 }

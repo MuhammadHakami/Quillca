@@ -15,12 +15,12 @@ pub const HELP: &str = "\
 quillca — live always-on-top window replica
 
 USAGE:
-    quillca [OPTIONS]                 launch replicas (interactive pick if no target given)
+    quillca [OPTIONS]                 with no target, lists windows and how to choose one
 
-TARGETS (repeatable; omit to click-pick a window):
+TARGETS (repeatable):
     --id <xid>                   replicate window by id (decimal or 0x-hex; see --list)
     --title <substr>             replicate first window whose title contains <substr>
-    --pick                       click to pick a window (added automatically if no target)
+    --pick                       click a window to pick it (may prompt on GNOME/Wayland)
 
 OPTIONS:
     --backend <auto|x11|portal>  capture backend (default: auto)
@@ -28,7 +28,7 @@ OPTIONS:
     --opacity <0.0..1.0>         window opacity (default: 1.0)
     --region <x,y,w,h>           crop to a normalized sub-rectangle of the source (0..1)
     --grid                       tile all targets inside ONE window instead of separate windows
-    --click-through              clicks pass through the replica to whatever is beneath
+    --click-through              clicks pass through the replica to whatever is beneath (set at launch)
     --no-aspect                  allow free resize (default keeps the source aspect ratio)
     --debug                      log to stderr
 
@@ -39,9 +39,8 @@ ACTIONS:
     -V, --version                show version
 
 RUNTIME (per replica window):
-    right-click                  context menu (opacity, aspect, click-through, crop, close)
+    hover                        control strip (opacity, aspect, crop, close)
     drag                         move        scroll: resize        Esc/q: close window
-    Super+Shift+Q                quit all
 ";
 
 pub fn parse() -> R<Cli> {
@@ -96,10 +95,8 @@ pub fn parse() -> R<Cli> {
         return Err(format!("unexpected arguments: {rest:?}").into());
     }
 
-    // No explicit target -> interactive pick (sensible default, still overridable).
-    if o.targets.is_empty() {
-        o.targets.push(Target::Pick);
-    }
+    // No target -> app prints the window list + how to choose (handled in app::run); we do NOT
+    // default to click-pick, so a bare launch never grabs the pointer (no Remote Desktop prompt).
     Ok(Cli::Run(o))
 }
 

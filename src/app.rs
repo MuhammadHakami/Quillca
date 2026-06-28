@@ -15,7 +15,6 @@ use winit::window::WindowId;
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use x11rb::connection::Connection;
 use x11rb::protocol::Event as XEvent;
-use x11rb::protocol::xproto::KeyButMask;
 
 use crate::R;
 use crate::capture::{self, x11::Source};
@@ -35,14 +34,20 @@ pub fn run(opts: Options) -> R<()> {
         crate::noise::filter_glx_spam();
     }
     let xconn = Xconn::connect()?;
-    let _ = xconn.grab_hotkeys();
 
-    // Resolve targets (including interactive click-to-pick) BEFORE spawning the reader thread.
-    // Two threads waiting on one x11rb connection would race for the ButtonPress and the pick would
-    // hang — so do all picking here, single-threaded, then hand concrete ids to the app.
+    // No target requested → just list windows and how to choose one, then exit. (Doing nothing that
+    // grabs global input means GNOME/Wayland never shows the "Remote Desktop" portal prompt.)
+    if opts.targets.is_empty() {
+        xconn.print_list()?;
+        println!("\nLaunch with:  quillca --title <name>   |   quillca --id <0x..>   |   quillca --pick");
+        return Ok(());
+    }
+
+    // Resolve targets (including interactive --pick) BEFORE spawning the reader thread: two threads
+    // waiting on one x11rb connection would race for the ButtonPress, so pick single-threaded here.
     let targets = resolve_targets(&xconn, &opts)?;
     if targets.is_empty() {
-        return Err("no window selected to replicate (try --list, or click one)".into());
+        return Err("no matching window found (try `quillca --list`)".into());
     }
 
     let mut builder = EventLoop::<UserEvent>::with_user_event();
@@ -328,13 +333,6 @@ impl App {
         }
     }
 
-    fn toggle_click_through(&mut self) {
-        for r in &mut self.replicas {
-            r.state.click_through = !r.state.click_through;
-            let _ = r.window.set_cursor_hittest(!r.state.click_through);
-        }
-    }
-
     fn handle_x11(&mut self, el: &ActiveEventLoop, ev: XEvent) {
         match ev {
             XEvent::DamageNotify(d) => {
@@ -369,14 +367,6 @@ impl App {
                 }
             }
             XEvent::DestroyNotify(d) => self.source_gone(el, d.window),
-            XEvent::KeyPress(k) => {
-                let m = k.state.contains(KeyButMask::MOD4) && k.state.contains(KeyButMask::SHIFT);
-                if m && k.detail == self.xconn.quit_keycode {
-                    el.exit();
-                } else if m && k.detail == self.xconn.ct_keycode {
-                    self.toggle_click_through();
-                }
-            }
             _ => {}
         }
     }
