@@ -9,6 +9,7 @@ pub enum UiAction {
     None,
     Close,
     ResetCrop,
+    Switch(u32),
 }
 
 pub fn build(ctx: &egui::Context, st: &mut ReplicaState, title: &str) -> UiAction {
@@ -39,6 +40,24 @@ pub fn build(ctx: &egui::Context, st: &mut ReplicaState, title: &str) -> UiActio
                         action = UiAction::ResetCrop;
                         st.show_menu = false;
                     }
+                    ui.separator();
+
+                    // Switch the mirrored source to another window (OnTopReplica-style).
+                    ui.label("mirror window:");
+                    let mut switch_to = None;
+                    egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                        for (id, t) in &st.menu_windows {
+                            let label = if t.is_empty() { format!("0x{id:08x}") } else { trim(t, 36) };
+                            if ui.button(label).clicked() {
+                                switch_to = Some(*id);
+                            }
+                        }
+                    });
+                    if let Some(id) = switch_to {
+                        action = UiAction::Switch(id);
+                        st.show_menu = false;
+                    }
+
                     ui.separator();
                     if ui.button("close window").clicked() {
                         action = UiAction::Close;

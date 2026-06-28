@@ -1,7 +1,7 @@
 //! A replica window: a borderless, transparent, always-on-top winit window holding one or more
 //! captured sources (one normally; several when tiled in grid mode), plus its egui overlay.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::event_loop::ActiveEventLoop;
@@ -22,13 +22,16 @@ pub struct ReplicaState {
     /// Right-click options menu: shown on demand at `menu_pos`, never covering the window otherwise.
     pub show_menu: bool,
     pub menu_pos: (f32, f32),
+    /// Window list (id, title) snapshotted when the menu opens — the source switcher.
+    pub menu_windows: Vec<(u32, String)>,
     /// Last cursor position in physical pixels (for edge hit-testing + menu placement).
     pub cursor_px: (f64, f64),
     /// Whether click-through is the user's desired state (suspended while the window is focused).
     pub click_through: bool,
     pub last_draw: Instant,
-    /// Damage arrived but we throttled the redraw to honor --fps; a deferred redraw is due.
-    pub pending: bool,
+    /// Source is considered "live" until this instant (refreshed on each damage). While live we redraw
+    /// on the --fps timer, re-importing the source's current GPU buffer; after it lapses we idle at 0%.
+    pub active_until: Instant,
     /// egui asked to repaint at this instant (widget animations); folded into the wakeup schedule.
     pub repaint_at: Option<Instant>,
     /// Last height enforce_aspect requested, to avoid fighting a WM that refuses it.
@@ -45,10 +48,11 @@ impl ReplicaState {
             crop_anchor: None,
             show_menu: false,
             menu_pos: (0.0, 0.0),
+            menu_windows: Vec::new(),
             cursor_px: (0.0, 0.0),
             click_through: opts.click_through,
             last_draw: Instant::now(),
-            pending: false,
+            active_until: Instant::now() + Duration::from_millis(500), // render briefly at startup
             repaint_at: None,
             aspect_req_h: 0,
         }

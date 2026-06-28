@@ -57,6 +57,8 @@ struct Interact {
     wh0: i32,
 }
 
+/// After the last damage, keep redrawing on the --fps timer for this long, then idle (0% CPU).
+const ACTIVE_GRACE: Duration = Duration::from_millis(300);
 const EDGE_MARGIN: f64 = 14.0; // px from the border that starts a resize
 const MIN_W: i32 = 80;
 const MIN_H: i32 = 60;
@@ -317,7 +319,6 @@ impl App {
         }
         let r = &mut self.replicas[idx];
         r.state.last_draw = now;
-        r.state.pending = false;
         // egui asks for a repaint only when a widget is actually animating; idle returns MAX -> None,
         // so the loop sleeps. (Safe now that RedrawRequested is no longer fed back to egui.)
         r.state.repaint_at = full
@@ -336,6 +337,7 @@ impl App {
                 self.replicas[idx].state.region = Region::FULL;
                 self.replicas[idx].window.request_redraw();
             }
+            UiAction::Switch(id) => self.switch_to(idx, id),
             UiAction::None => {}
         }
     }
@@ -391,17 +393,24 @@ impl App {
         };
         let pos = cands.iter().position(|&w| w == cur).unwrap_or(0) as i32;
         let next = cands[(pos + dir).rem_euclid(cands.len() as i32) as usize];
-        if next == cur {
+        if next != cur {
+            self.switch_to(idx, next);
+        }
+    }
+
+    /// Rebuild the replica's source to mirror a specific window id.
+    fn switch_to(&mut self, idx: usize, id: u32) {
+        if self.opts.grid || self.replicas[idx].sources.first().map(|s| s.window) == Some(id) {
             return;
         }
-        let info = target_info(&self.xconn, next);
+        let info = target_info(&self.xconn, id);
         if let Some(gfx) = self.gfx.as_ref() {
             let _ = gfx.make_current(self.replicas[idx].surface);
             for s in &self.replicas[idx].sources {
                 s.destroy(gfx);
             }
             self.replicas[idx].sources.clear();
-            match Source::new(self.xconn.conn.clone(), gfx, next, self.compositor_active) {
+            match Source::new(self.xconn.conn.clone(), gfx, id, self.compositor_active) {
                 Ok(src) => self.replicas[idx].sources.push(src),
                 Err(e) => {
                     eprintln!("quillca: switch failed: {e}");
@@ -410,6 +419,7 @@ impl App {
             }
         }
         self.replicas[idx].title = info.1;
+        self.replicas[idx].state.active_until = Instant::now() + ACTIVE_GRACE;
         let size = scale_to_fit(info.2.0, info.2.1, 640, 420);
         let _ = self.replicas[idx]
             .window
@@ -507,21 +517,9 @@ impl App {
     fn handle_x11(&mut self, el: &ActiveEventLoop, ev: XEvent) {
         match ev {
             XEvent::DamageNotify(d) => {
+                // Source changed → mark it live; about_to_wait then redraws it on the --fps timer.
                 if let Some(i) = self.replicas.iter().position(|r| r.has_source(d.drawable)) {
-                    for s in self.replicas[i].sources.iter_mut() {
-                        if s.window == d.drawable {
-                            s.dirty = true; // re-copy on next render; damage re-armed there
-                        }
-                    }
-                    // Throttle to --fps: redraw now if enough time has passed, else defer (the
-                    // deferred redraw fires from about_to_wait via WaitUntil).
-                    let r = &mut self.replicas[i];
-                    if r.state.last_draw.elapsed() >= self.frame_interval {
-                        r.window.request_redraw();
-                        r.state.pending = false;
-                    } else {
-                        r.state.pending = true;
-                    }
+                    self.replicas[i].state.active_until = Instant::now() + ACTIVE_GRACE;
                 }
             }
             XEvent::ConfigureNotify(c) => {
@@ -624,9 +622,16 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
+                // Snapshot the window list for the source switcher (once, on open).
+                let wins: Vec<(u32, String)> = self
+                    .xconn
+                    .list()
+                    .map(|v| v.into_iter().map(|w| (w.id, w.title)).collect())
+                    .unwrap_or_default();
                 let r = &mut self.replicas[idx];
                 let ppp = r.window.scale_factor() as f32;
                 r.state.menu_pos = (r.state.cursor_px.0 as f32 / ppp, r.state.cursor_px.1 as f32 / ppp);
+                r.state.menu_windows = wins;
                 r.state.show_menu = true;
                 r.window.request_redraw();
             }
@@ -673,13 +678,13 @@ impl ApplicationHandler<UserEvent> for App {
         let now = Instant::now();
         let mut next: Option<Instant> = None;
         for r in &mut self.replicas {
-            if r.state.pending {
-                let dl = r.state.last_draw + self.frame_interval;
-                if now >= dl {
+            // While the source is live, redraw on the --fps timer (re-importing its current buffer).
+            if now < r.state.active_until {
+                let due = r.state.last_draw + self.frame_interval;
+                if now >= due {
                     r.window.request_redraw();
-                    r.state.pending = false;
                 } else {
-                    next = Some(next.map_or(dl, |n| n.min(dl)));
+                    next = Some(next.map_or(due, |n| n.min(due)));
                 }
             }
             if let Some(at) = r.state.repaint_at {

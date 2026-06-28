@@ -58,7 +58,6 @@ pub struct Source {
     pub y_inverted: bool,
     fourcc: u32,
     mode: Mode,
-    pub dirty: bool,
     redirected_by_us: bool,
 }
 
@@ -106,7 +105,6 @@ impl Source {
             y_inverted: true,
             fourcc,
             mode,
-            dirty: false, // first frame already imported above
             redirected_by_us,
         };
         if let Err(e) = src.capture(gfx) {
@@ -116,18 +114,16 @@ impl Source {
         Ok(src)
     }
 
+    /// Re-import the source's current GPU buffer (zero-copy) into the texture. Called each rendered
+    /// frame while the source is live — cheap (~0.2 ms), so the mirror tracks the source's own rate.
     pub fn capture(&mut self, gfx: &Gfx) -> R<()> {
-        if !self.dirty {
-            return Ok(());
-        }
-        let _ = self.ack_damage(); // re-arm so events collapse to our refresh rate
+        let _ = self.ack_damage(); // re-arm so we keep getting "source changed" signals
         let is_dmabuf = matches!(self.mode, Mode::Dmabuf { .. });
         if is_dmabuf {
             self.capture_dmabuf(gfx)?;
         } else {
             self.capture_shm(gfx)?;
         }
-        self.dirty = false;
         Ok(())
     }
 
@@ -170,7 +166,6 @@ impl Source {
             }
             gfx.alloc_texture(self.texture, w as i32, h as i32);
         }
-        self.dirty = true;
         self.capture(gfx)?;
         Ok(())
     }
