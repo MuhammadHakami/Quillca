@@ -628,12 +628,19 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
-                // Snapshot the window list for the source switcher (once, on open).
-                let wins: Vec<(u32, String)> = self
+                // Snapshot the window list for the source switcher (once, on open), browsers first.
+                let mut tagged: Vec<(u32, String, bool)> = self
                     .xconn
                     .list()
-                    .map(|v| v.into_iter().map(|w| (w.id, w.title)).collect())
-                    .unwrap_or_default();
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|w| {
+                        let is_b = is_browser(&self.xconn.wm_class(w.id));
+                        (w.id, w.title, is_b)
+                    })
+                    .collect();
+                tagged.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+                let wins: Vec<(u32, String)> = tagged.into_iter().map(|(id, t, _)| (id, t)).collect();
                 let r = &mut self.replicas[idx];
                 let ppp = r.window.scale_factor() as f32;
                 r.state.menu_pos = (r.state.cursor_px.0 as f32 / ppp, r.state.cursor_px.1 as f32 / ppp);

@@ -42,16 +42,23 @@ pub fn build(ctx: &egui::Context, st: &mut ReplicaState, title: &str) -> UiActio
                     }
                     ui.separator();
 
-                    // Switch the mirrored source to another window (OnTopReplica-style).
-                    ui.label("mirror window:");
+                    // Switch the mirrored source to another window (OnTopReplica-style) — a dropdown of
+                    // all windows, browsers first.
                     let mut switch_to = None;
-                    egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-                        for (id, t) in &st.menu_windows {
-                            let label = if t.is_empty() { format!("0x{id:08x}") } else { trim(t, 36) };
-                            if ui.button(label).clicked() {
-                                switch_to = Some(*id);
-                            }
-                        }
+                    ui.horizontal(|ui| {
+                        ui.label("mirror:");
+                        let current = if title.is_empty() { "(window)" } else { title };
+                        egui::ComboBox::from_id_salt("quillca_src")
+                            .selected_text(trim(current, 26))
+                            .width(210.0)
+                            .show_ui(ui, |ui| {
+                                for (id, t) in &st.menu_windows {
+                                    let label = if t.is_empty() { format!("0x{id:08x}") } else { trim(t, 40) };
+                                    if ui.selectable_label(false, label).clicked() {
+                                        switch_to = Some(*id);
+                                    }
+                                }
+                            });
                     });
                     if let Some(id) = switch_to {
                         action = UiAction::Switch(id);
