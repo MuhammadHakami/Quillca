@@ -26,6 +26,19 @@ unsafe extern "C" {
     fn shmat(shmid: i32, shmaddr: *const c_void, shmflg: i32) -> *mut c_void;
     fn shmdt(shmaddr: *const c_void) -> i32;
     fn shmctl(shmid: i32, cmd: i32, buf: *mut c_void) -> i32;
+    fn dup(oldfd: i32) -> i32;
+}
+
+/// dma-buf identity = its DRM object inode (same across the dup'd fds DRI3 hands out each frame).
+fn fd_inode(fd: i32) -> u64 {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::fs::MetadataExt;
+    let d = unsafe { dup(fd) };
+    if d < 0 {
+        return 0;
+    }
+    let f = unsafe { std::fs::File::from_raw_fd(d) };
+    f.metadata().map(|m| m.ino()).unwrap_or(0)
 }
 const IPC_PRIVATE: i32 = 0;
 const IPC_CREAT: i32 = 0o1000;
@@ -43,7 +56,9 @@ struct Shm {
 }
 
 enum Mode {
-    Dmabuf { image: Option<egl::Image>, fds: Vec<RawFdContainer> },
+    /// EGLImages cached by dma-buf inode — a flipping source reuses 2-3 imports instead of creating a
+    /// new EGLImage every frame, so cost is ~flat regardless of fps.
+    Dmabuf { cache: Vec<(u64, egl::Image, RawFdContainer)> },
     Shm(Shm),
 }
 
@@ -84,12 +99,8 @@ impl Source {
         let pixmap = name_pixmap(&conn, window)?;
         let texture = gfx.create_texture()?;
 
-        // Prefer zero-copy dma-buf; fall back to shm readback if import fails.
         let mode = if gfx.dmabuf_supported() {
-            match import_dmabuf(&conn, gfx, pixmap, fourcc, texture) {
-                Ok((image, fds)) => Mode::Dmabuf { image: Some(image), fds },
-                Err(_) => new_shm_mode(&conn, gfx, texture, width, height)?,
-            }
+            Mode::Dmabuf { cache: Vec::new() }
         } else {
             new_shm_mode(&conn, gfx, texture, width, height)?
         };
@@ -107,9 +118,15 @@ impl Source {
             mode,
             redirected_by_us,
         };
-        if let Err(e) = src.capture(gfx) {
-            src.destroy(gfx);
-            return Err(e);
+        // First frame proves the path works; if dma-buf import fails, fall back to shm readback.
+        if src.capture(gfx).is_err() {
+            if matches!(src.mode, Mode::Dmabuf { .. }) {
+                src.mode = new_shm_mode(&src.conn, gfx, texture, width, height)?;
+            }
+            if let Err(e) = src.capture(gfx) {
+                src.destroy(gfx);
+                return Err(e);
+            }
         }
         Ok(src)
     }
@@ -128,13 +145,28 @@ impl Source {
     }
 
     fn capture_dmabuf(&mut self, gfx: &Gfx) -> R<()> {
-        let (image, fds) = import_dmabuf(&self.conn, gfx, self.pixmap, self.fourcc, self.texture)?;
-        if let Mode::Dmabuf { image: slot, fds: fdslot } = &mut self.mode {
-            if let Some(old) = slot.take() {
+        let mut r = self.conn.dri3_buffers_from_pixmap(self.pixmap)?.reply()?;
+        if r.buffers.is_empty() {
+            return Err("dri3: no buffers".into());
+        }
+        let buf = r.buffers.swap_remove(0); // plane 0 fd (we own it now)
+        let ino = fd_inode(buf.as_raw_fd());
+        let stride = r.strides.first().copied().unwrap_or(0);
+        let offset = r.offsets.first().copied().unwrap_or(0);
+        let (fourcc, tex) = (self.fourcc, self.texture);
+        let Mode::Dmabuf { cache } = &mut self.mode else { return Ok(()) };
+
+        if let Some((_, img, _)) = cache.iter().find(|(i, _, _)| *i == ino && ino != 0) {
+            // Same buffer as a previous frame — reuse its EGLImage; the fresh fd in `buf` just drops.
+            gfx.bind_image(tex, *img)?;
+        } else {
+            let image = gfx.import_dmabuf(fourcc, r.width as i32, r.height as i32, buf.as_raw_fd(), offset, stride, r.modifier)?;
+            gfx.bind_image(tex, image)?;
+            cache.push((ino, image, buf)); // keep the fd alive while the image references it
+            while cache.len() > 8 {
+                let (_, old, _) = cache.remove(0);
                 gfx.destroy_image(old);
             }
-            *slot = Some(image);
-            *fdslot = fds; // keep new fds alive while the image references them
         }
         Ok(())
     }
@@ -158,13 +190,21 @@ impl Source {
         self.width = w;
         self.height = h;
         self.pixmap = name_pixmap(&self.conn, self.window)?;
-        if let Mode::Shm(shm) = &mut self.mode {
-            let need = (w as usize) * (h as usize) * BPP;
-            if need > shm.cap {
-                detach_shm(&self.conn, shm);
-                *shm = attach_shm(&self.conn, need)?;
+        match &mut self.mode {
+            // Old buffers belong to the old pixmap — drop their cached images.
+            Mode::Dmabuf { cache } => {
+                for (_, img, _) in cache.drain(..) {
+                    gfx.destroy_image(img);
+                }
             }
-            gfx.alloc_texture(self.texture, w as i32, h as i32);
+            Mode::Shm(shm) => {
+                let need = (w as usize) * (h as usize) * BPP;
+                if need > shm.cap {
+                    detach_shm(&self.conn, shm);
+                    *shm = attach_shm(&self.conn, need)?;
+                }
+                gfx.alloc_texture(self.texture, w as i32, h as i32);
+            }
         }
         self.capture(gfx)?;
         Ok(())
@@ -181,8 +221,8 @@ impl Source {
 
     pub fn destroy(&self, gfx: &Gfx) {
         match &self.mode {
-            Mode::Dmabuf { image, .. } => {
-                if let Some(img) = image {
+            Mode::Dmabuf { cache } => {
+                for (_, img, _) in cache {
                     gfx.destroy_image(*img);
                 }
             }
@@ -199,25 +239,6 @@ impl Source {
 }
 
 /// Fetch the pixmap's dma-buf (plane 0), import as EGLImage, bind to `texture`. Returns (image, fds).
-fn import_dmabuf(
-    conn: &RustConnection,
-    gfx: &Gfx,
-    pixmap: u32,
-    fourcc: u32,
-    texture: glow::Texture,
-) -> R<(egl::Image, Vec<RawFdContainer>)> {
-    let r = conn.dri3_buffers_from_pixmap(pixmap)?.reply()?;
-    if r.buffers.is_empty() {
-        return Err("dri3: no buffers".into());
-    }
-    let fd = r.buffers[0].as_raw_fd();
-    let stride = r.strides.first().copied().unwrap_or(0);
-    let offset = r.offsets.first().copied().unwrap_or(0);
-    let image = gfx.import_dmabuf(fourcc, r.width as i32, r.height as i32, fd, offset, stride, r.modifier)?;
-    gfx.bind_image(texture, image)?;
-    Ok((image, r.buffers))
-}
-
 fn new_shm_mode(conn: &RustConnection, gfx: &Gfx, texture: glow::Texture, w: u16, h: u16) -> R<Mode> {
     conn.shm_query_version()?.reply()?;
     let shm = attach_shm(conn, (w as usize) * (h as usize) * BPP)?;

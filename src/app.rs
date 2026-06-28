@@ -289,24 +289,39 @@ impl App {
             }
         }
 
-        let painter = match self.painter.as_mut() {
-            Some(p) => p,
-            None => return UiAction::None,
+        // egui overlay only when there's actually UI to show (menu / crop). Plain mirroring skips the
+        // whole egui pass — just the dma-buf blit — so per-frame cost stays near the GPU's own.
+        let need_ui = {
+            let st = &self.replicas[idx].state;
+            st.show_menu || st.crop_mode
         };
-        let r = &mut self.replicas[idx];
-        let raw = r.egui_state.take_egui_input(&r.window);
-        let ctx = r.egui_ctx.clone();
-        ctx.begin_pass(raw);
-        let action = ui::build(&ctx, &mut r.state, r.title.as_str());
-        let full = ctx.end_pass();
-        r.egui_state.handle_platform_output(&r.window, full.platform_output);
-        let prims = ctx.tessellate(full.shapes, full.pixels_per_point);
-        painter.paint_and_update_textures(
-            [fb.0 as u32, fb.1 as u32],
-            full.pixels_per_point,
-            &prims,
-            &full.textures_delta,
-        );
+        let mut action = UiAction::None;
+        if need_ui {
+            if let Some(painter) = self.painter.as_mut() {
+                let r = &mut self.replicas[idx];
+                let raw = r.egui_state.take_egui_input(&r.window);
+                let ctx = r.egui_ctx.clone();
+                ctx.begin_pass(raw);
+                action = ui::build(&ctx, &mut r.state, r.title.as_str());
+                let full = ctx.end_pass();
+                r.egui_state.handle_platform_output(&r.window, full.platform_output);
+                let prims = ctx.tessellate(full.shapes, full.pixels_per_point);
+                painter.paint_and_update_textures(
+                    [fb.0 as u32, fb.1 as u32],
+                    full.pixels_per_point,
+                    &prims,
+                    &full.textures_delta,
+                );
+                let now = Instant::now();
+                r.state.repaint_at = full
+                    .viewport_output
+                    .get(&egui::ViewportId::ROOT)
+                    .map(|vp| vp.repaint_delay)
+                    .filter(|d| *d != Duration::MAX)
+                    .map(|d| now + d);
+            }
+        }
+        let r = &self.replicas[idx];
         let _ = gfx.swap(r.surface);
         let now = Instant::now();
         if self.opts.debug {
@@ -317,16 +332,7 @@ impl App {
                 self.dbg_at = now;
             }
         }
-        let r = &mut self.replicas[idx];
-        r.state.last_draw = now;
-        // egui asks for a repaint only when a widget is actually animating; idle returns MAX -> None,
-        // so the loop sleeps. (Safe now that RedrawRequested is no longer fed back to egui.)
-        r.state.repaint_at = full
-            .viewport_output
-            .get(&egui::ViewportId::ROOT)
-            .map(|vp| vp.repaint_delay)
-            .filter(|d| *d != Duration::MAX)
-            .map(|d| now + d);
+        self.replicas[idx].state.last_draw = now;
         action
     }
 
