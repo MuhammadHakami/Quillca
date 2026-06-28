@@ -56,10 +56,23 @@ awk '/VmRSS/{print $2}' /proc/$P/status
 Heavier tools: `perf stat -p <pid>`, `heaptrack ./target/release/quillca ...`,
 `valgrind --tool=massif`.
 
-## Notes / further optimizations
+## Measured (NVIDIA RTX 4090, GNOME/Xwayland, release)
 
-- The mirror's frame rate follows the **source's composite damage rate**. A foreground, actively
-  repainting window updates fast; an occluded/background window is throttled by the compositor — that's
-  the source's cadence, not Quillca's cost (capture is ~0.2 ms either way).
-- **dma-buf import per damage** re-fetches the buffer fd each changed frame (cheap). A future tweak could
-  detect a stable single-buffer source and skip the re-import entirely.
+| Source | fps | CPU |
+|--------|-----|-----|
+| 5120×2880 (5K) game @ `--fps 60` | 60 | **~1.0%** |
+| static source (no change) | — | **0.0%** (idle) |
+
+Earlier iterations for contrast: XShm CPU-readback was 18fps @ ~19%; naïve dma-buf (re-import every
+frame) was 60fps @ 2.7%.
+
+## How fps stays decoupled from cost
+
+- **Timer-paced redraw while live.** Rendering runs on the `--fps` timer whenever the source recently
+  damaged, re-blitting its current GPU buffer — so the mirror tracks the source's rate instead of being
+  capped by damage-event delivery latency (which had pinned it to ~18fps).
+- **EGLImages cached by dma-buf inode.** A double/triple-buffered (flipping) source reuses its 2-3
+  imports instead of `eglCreateImage`/destroy every frame, so utilization barely scales with fps.
+- **egui pass skipped during plain mirroring** — only run when the menu/crop overlay is visible.
+
+The residual ~1% is the per-frame DRI3 "which buffer is current?" round-trip + bind + blit + swap.
