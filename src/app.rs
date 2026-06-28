@@ -174,6 +174,9 @@ struct App {
     compositor_active: bool,
     started: bool,
     interact: Option<Interact>,
+    dbg_frames: u64,
+    dbg_cap_ns: u128,
+    dbg_at: Instant,
 }
 
 impl App {
@@ -190,6 +193,9 @@ impl App {
             compositor_active: true,
             started: false,
             interact: None,
+            dbg_frames: 0,
+            dbg_cap_ns: 0,
+            dbg_at: Instant::now(),
         }
     }
 
@@ -274,7 +280,9 @@ impl App {
             if r.sources.len() <= 1 {
                 // Default path: one source fills the window — no per-frame Vec allocation.
                 if let Some(s) = r.sources.first_mut() {
+                    let t = Instant::now();
                     let _ = s.capture(gfx);
+                    self.dbg_cap_ns += t.elapsed().as_nanos();
                     gfx.draw_tex((0, 0, fb.0, fb.1), s.texture, region, opacity, s.y_inverted);
                 }
             } else {
@@ -306,6 +314,17 @@ impl App {
         );
         gfx.swap(r.window_xid);
         let now = Instant::now();
+        if self.opts.debug {
+            self.dbg_frames += 1;
+            if self.dbg_at.elapsed() >= Duration::from_secs(1) {
+                let avg = if self.dbg_frames > 0 { self.dbg_cap_ns / self.dbg_frames as u128 } else { 0 };
+                eprintln!("DBG {} fps, capture avg {} us", self.dbg_frames, avg / 1000);
+                self.dbg_frames = 0;
+                self.dbg_cap_ns = 0;
+                self.dbg_at = now;
+            }
+        }
+        let r = &mut self.replicas[idx];
         r.state.last_draw = now;
         r.state.pending = false;
         // egui asks for a repaint only when a widget is actually animating; idle returns MAX -> None,
@@ -606,7 +625,10 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 // Start a grab-free move (interior) or resize (edge/corner). Driven by polling the
                 // real pointer in about_to_wait — no WM interactive move, so no Remote Desktop prompt.
-                if !consumed && !self.replicas[idx].state.show_menu {
+                // Gate only on menu/crop (which own the pointer); don't trust egui's wants-pointer flag,
+                // which can spuriously block dragging.
+                let st = &self.replicas[idx].state;
+                if !st.show_menu && !st.crop_mode {
                     self.begin_interact(idx);
                 }
             }
