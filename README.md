@@ -5,18 +5,18 @@
 
   **A live, always-on-top replica of any window — picture-in-picture for your desktop.**
 
-  Linux · Rust · zero-copy · featherlight. A spiritual port of
+  Linux · Rust · featherlight · damage-driven. A spiritual port of
   [OnTopReplica](https://github.com/LorenzCK/OnTopReplica) (Windows) to Linux.
 
-  [Install](#install) · [Usage](#usage) · [How it works](#how-it-works) · [Build](#build-from-source)
+  [Install](#install) · [Usage](#usage) · [How it works](#how-it-works) · [Performance](#performance) · [Build](#build-from-source)
 </div>
 
 ---
 
 Quillca mirrors another window into a small, borderless, **always-on-top** window you can park
 anywhere — watch a render, a video, a build log, or a chat while you work in something else. The clone
-updates live and costs almost nothing: it binds the source's GPU pixmap straight to a texture
-(**zero copy**) and only repaints when the source actually changes (**~0% CPU when idle**).
+updates live and costs almost nothing: it captures through **shared memory** (no socket round-trip) and
+only repaints when the source actually changes (**0% CPU when idle**, capped by `--fps` when busy).
 
 ## Features
 
@@ -70,7 +70,7 @@ quillca --title Logs --region 0,0,1,0.2 --click-through   # crop to the top stri
 |------|---------|
 | `--id <xid>` / `--title <substr>` / `--pick` | choose source(s); repeatable. Default: click-to-pick |
 | `--backend auto\|x11\|portal` | capture backend (default `auto` → x11) |
-| `--fps <n>` | redraw-rate hint (default 60; capture is damage-driven regardless) |
+| `--fps <n>` | max redraw rate (default 60); lower = lighter CPU on busy sources |
 | `--opacity <0..1>` | window opacity |
 | `--region x,y,w,h` | crop to a normalized sub-rectangle of the source |
 | `--grid` | tile all targets inside one window |
@@ -99,23 +99,42 @@ quillca --probe
 ## How it works
 
 Windows hands apps a free live thumbnail (the DWM API OnTopReplica uses). Linux has no single
-equivalent, so Quillca uses the right native primitive per environment, behind one `Capturer` seam:
+equivalent, so Quillca uses the right native primitives, behind one `Capturer` seam:
 
 - **X11 / Xwayland (now):** `XCompositeNameWindowPixmap` gives the source's offscreen pixmap;
-  **`GLX_EXT_texture_from_pixmap`** binds it directly to a GL texture (no copy). **XDamage** events tell
-  us exactly when to repaint — so an idle source means no events, no redraws, ~0% CPU.
+  **MIT-SHM** (`shm_get_image`) copies it into a shared-memory segment — no socket round-trip — which we
+  upload to a GL texture. **XDamage** tells us exactly when the source changed, and we only re-copy then
+  (and re-arm damage at render time, so events collapse to the render rate). An idle source ⇒ no events
+  ⇒ no redraws ⇒ **0% CPU**.
 - **Wayland-native (opt-in `--features portal`):** xdg-desktop-portal ScreenCast + PipeWire, for windows
   the X11 path can't see.
 
-The app's own window is always an **X11/Xwayland client** (winit forced to X11) so `_NET_WM_STATE_ABOVE`
-(always-on-top) and input pass-through work reliably even on GNOME/Wayland, where a native Wayland client
-can't request always-on-top. Rendering is one shared GL context (`glow`) with an `egui` overlay for the
-controls — no GTK, no Qt, no webview.
+Rendering is one shared **GLX** GL context (`glow`) with an `egui` overlay for the controls — no GTK,
+no Qt, no webview. The app's own window is always an **X11/Xwayland client** (winit forced to X11) so
+`_NET_WM_STATE_ABOVE` (always-on-top) and input pass-through work reliably even on GNOME/Wayland, where a
+native Wayland client can't request always-on-top.
 
 > **Why GLX, not EGL, on X11?** On NVIDIA's proprietary driver, `eglGetDisplay(EGL_DEFAULT_DISPLAY)`
-> falls back to Mesa → **llvmpipe (software)**. GLX routes to the NVIDIA vendor and gives true hardware
-> acceleration, and `GLX_EXT_texture_from_pixmap` is the proven zero-copy primitive. (EGL is reserved for
-> the future Wayland/PipeWire dmabuf path.)
+> falls back to Mesa → **llvmpipe (software)**; GLX routes to the NVIDIA vendor for true hardware
+> acceleration. **Why MIT-SHM, not `GLX_EXT_texture_from_pixmap`?** The zero-copy texture-from-pixmap
+> path renders **black** for composite window pixmaps under NVIDIA-Xwayland, so the shared-memory copy is
+> the portable path that actually works on every driver. (EGL+dmabuf is reserved for the Wayland backend.)
+
+## Performance
+
+Measured on the dev box (NVIDIA RTX 4090, GNOME/Xwayland, release build):
+
+| Scenario | CPU | Notes |
+|----------|-----|-------|
+| Any source, **idle** (no change) | **0%** | damage-driven; the event loop sleeps |
+| 1280×720 video @ 60 fps | ~2–4% | typical case |
+| **5120×2880 (5K) game** @ `--fps 1` | **0.8%** | `--fps` directly bounds cost |
+| 5K game @ `--fps 15` | ~12% | |
+| 5K game @ `--fps 60` | ~19% | 14.7 MP re-uploaded 60×/s — worst case |
+
+Binary ~5.9 MB (stripped, LTO). RSS is the NVIDIA GL driver baseline (~100 MB on this box) plus two
+buffers (shm + texture) that scale with the **source** resolution — a few MB for normal windows, ~120 MB
+for a 5K source. On Mesa (Intel/AMD) the baseline is much lower. Profiling notes: [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ### Design philosophy
 

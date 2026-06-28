@@ -122,6 +122,15 @@ AUR: `PKGBUILD` (source) + `.SRCINFO` + `quillca.desktop` + `assets/quillca.svg`
 `heaptrack`, `valgrind --tool=massif`. Targets: idle ~0% CPU (damage-driven), low single-digit MB
 RSS per replica beyond shared GL/egui baseline.
 
+## Implementation note (capture pivot, 2026-06-28)
+
+The spec above planned zero-copy `GLX_EXT_texture_from_pixmap`. In practice it renders **black** for
+composite window pixmaps under NVIDIA-Xwayland (the dev hardware). Shipped capture is therefore
+**MIT-SHM**: `XCompositeNameWindowPixmap` → `shm_get_image` into a System V shared-memory segment →
+`glTexSubImage2D`. Still damage-driven and shared-memory (no socket round-trip), works on every driver;
+not literally zero-copy but ~0% idle CPU and `--fps`-bounded when busy (see docs/PERFORMANCE.md). GLX is
+retained for hardware-accelerated *rendering*; EGL+dmabuf is reserved for the Wayland/portal backend.
+
 ## Known risks
 
 - **NVIDIA-Xwayland EGLImage-from-pixmap** may fail → `--probe` detects it; portal feature is the
