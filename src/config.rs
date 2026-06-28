@@ -73,3 +73,20 @@ impl Default for Options {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn region_sanitized_stays_in_unit_square() {
+        let r = Region { x: -0.5, y: 0.5, w: 5.0, h: 0.1 }.sanitized();
+        assert!(r.x >= 0.0 && r.x <= 1.0);
+        assert!(r.y >= 0.0 && r.y <= 1.0);
+        assert!(r.x + r.w <= 1.0 + 1e-6, "{} + {} > 1", r.x, r.w);
+        assert!(r.y + r.h <= 1.0 + 1e-6);
+        assert!(r.w > 0.0 && r.h > 0.0); // never zero/negative
+        let full = Region::FULL.sanitized();
+        assert!((full.w - 1.0).abs() < 1e-6 && (full.h - 1.0).abs() < 1e-6);
+    }
+}

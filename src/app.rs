@@ -490,3 +490,14 @@ fn scale_to_fit(w: u32, h: u32, mw: u32, mh: u32) -> (u32, u32) {
     let s = (mw as f32 / w as f32).min(mh as f32 / h as f32);
     ((w as f32 * s) as u32, (h as f32 * s) as u32)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scale_to_fit_preserves_aspect_and_never_upscales() {
+        assert_eq!(scale_to_fit(5120, 2880, 640, 420), (640, 360)); // 16:9 fit by width
+        assert_eq!(scale_to_fit(300, 200, 640, 420), (300, 200)); // already fits -> unchanged
+    }
+}

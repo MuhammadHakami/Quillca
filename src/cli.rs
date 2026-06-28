@@ -124,3 +124,23 @@ fn parse_region(s: &str) -> Result<Region, String> {
     }
     Ok(Region { x: p[0], y: p[1], w: p[2], h: p[3] }.sanitized())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xid_hex_and_decimal() {
+        assert_eq!(parse_xid("0x1c00007").unwrap(), 0x1c00007);
+        assert_eq!(parse_xid("29360135").unwrap(), 29360135);
+        assert!(parse_xid("nope").is_err());
+    }
+
+    #[test]
+    fn region_parse_and_validate() {
+        let r = parse_region("0,0,0.5,0.5").unwrap();
+        assert!((r.w - 0.5).abs() < 1e-6 && (r.h - 0.5).abs() < 1e-6);
+        assert!(parse_region("1,2,3").is_err()); // wrong arity
+        assert!(parse_region("a,b,c,d").is_err()); // non-numeric
+    }
+}

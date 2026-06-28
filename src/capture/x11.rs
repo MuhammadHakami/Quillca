@@ -68,7 +68,10 @@ impl Source {
             redirected_by_us = true;
         }
 
-        let (width, height) = geom(&conn, window)?;
+        let (width, height, depth) = geom(&conn, window)?;
+        if depth != 24 && depth != 32 {
+            return Err(format!("unsupported source depth {depth} (need 24/32-bit TrueColor)").into());
+        }
         let pixmap = name_pixmap(&conn, window)?;
         let shm = attach_shm(&conn, (width as usize) * (height as usize) * BYTES_PER_PIXEL)?;
         let texture = gfx.create_texture()?;
@@ -87,7 +90,11 @@ impl Source {
             dirty: true,
             redirected_by_us,
         };
-        src.capture(gfx)?; // first frame so content shows immediately
+        // First frame now so content shows immediately; tear down on failure (no Drop impl).
+        if let Err(e) = src.capture(gfx) {
+            src.destroy(gfx);
+            return Err(e);
+        }
         Ok(src)
     }
 
@@ -114,6 +121,9 @@ impl Source {
             )?
             .reply()?;
         let len = (w as usize) * (h as usize) * BYTES_PER_PIXEL;
+        // Invariant: width/height/cap are mutated together (new + on_resize), so the segment always
+        // fits the requested rect. Assert it so a future multi-threaded refactor can't silently overflow.
+        debug_assert!(len <= self.shm.cap, "shm segment undersized: {len} > {}", self.shm.cap);
         let data = unsafe { std::slice::from_raw_parts(self.shm.addr, len) };
         gfx.update_bgra(self.texture, w as i32, h as i32, data);
         self.dirty = false;
@@ -123,7 +133,7 @@ impl Source {
     /// Source resized: re-name the pixmap, grow the shm segment if needed, re-capture.
     pub fn on_resize(&mut self, gfx: &Gfx) -> R<()> {
         let _ = self.conn.free_pixmap(self.pixmap);
-        let (w, h) = geom(&self.conn, self.window)?;
+        let (w, h, _depth) = geom(&self.conn, self.window)?;
         self.width = w;
         self.height = h;
         self.pixmap = name_pixmap(&self.conn, self.window)?;
@@ -166,9 +176,9 @@ fn name_pixmap(conn: &RustConnection, window: u32) -> R<u32> {
     Ok(pixmap)
 }
 
-fn geom(conn: &RustConnection, window: u32) -> R<(u16, u16)> {
+fn geom(conn: &RustConnection, window: u32) -> R<(u16, u16, u8)> {
     let g = conn.get_geometry(window)?.reply()?;
-    Ok((g.width.max(1), g.height.max(1)))
+    Ok((g.width.max(1), g.height.max(1), g.depth))
 }
 
 fn attach_shm(conn: &RustConnection, size: usize) -> R<Shm> {
