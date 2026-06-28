@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="cover" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8B5E3C"/>
+      <stop offset="1" stop-color="#6F4E37"/>
+    </linearGradient>
+    <linearGradient id="feather" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#9C6B45"/>
+      <stop offset="1" stop-color="#C79A6E"/>
+    </linearGradient>
+  </defs>
+
+  <!-- soft warm plate -->
+  <rect x="20" y="20" width="216" height="216" rx="52" fill="#F5ECD9" opacity="0.55"/>
+
+  <!-- BOOK -->
+  <!-- back cover shadow -->
+  <rect x="46" y="92" width="164" height="118" rx="16" fill="#3A2A1E" opacity="0.18"/>
+  <!-- cover -->
+  <rect x="42" y="84" width="164" height="118" rx="16" fill="url(#cover)" stroke="#3A2A1E" stroke-width="6"/>
+  <!-- page block -->
+  <path d="M58 100 H190 a8 8 0 0 1 8 8 V180 a8 8 0 0 1 -8 8 H58 a4 4 0 0 1 -4 -4 V104 a4 4 0 0 1 4 -4 Z" fill="#F5ECD9" stroke="#3A2A1E" stroke-width="5"/>
+  <!-- page lines -->
+  <g stroke="#C79A6E" stroke-width="5" stroke-linecap="round">
+    <line x1="72" y1="124" x2="178" y2="124"/>
+    <line x1="72" y1="144" x2="178" y2="144"/>
+    <line x1="72" y1="164" x2="150" y2="164"/>
+  </g>
+  <!-- spine -->
+  <rect x="42" y="84" width="20" height="118" rx="10" fill="#6F4E37" stroke="#3A2A1E" stroke-width="6"/>
+
+  <!-- QUILL FEATHER, diagonal across book -->
+  <g transform="rotate(-32 150 130)">
+    <!-- shaft -->
+    <path d="M150 36 C156 78 156 150 150 214" fill="none" stroke="#3A2A1E" stroke-width="7" stroke-linecap="round"/>
+    <!-- vane -->
+    <path d="M150 44
+             C188 64 196 104 188 134
+             C180 122 168 116 152 116
+             C162 102 168 80 150 44 Z" fill="url(#feather)" stroke="#3A2A1E" stroke-width="6" stroke-linejoin="round"/>
+    <path d="M150 60
+             C124 78 118 110 126 138
+             C136 126 146 122 152 124
+             C144 108 140 84 150 60 Z" fill="#C79A6E" stroke="#3A2A1E" stroke-width="6" stroke-linejoin="round"/>
+    <!-- gold nib -->
+    <path d="M146 206 L150 224 L154 206 Z" fill="#D9A441" stroke="#3A2A1E" stroke-width="4" stroke-linejoin="round"/>
+  </g>
+</svg>

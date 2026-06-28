@@ -1,0 +1,51 @@
+# Maintainer: Muhammad Hakami <engmuhammadhakami@gmail.com>
+pkgname=quillca
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Live always-on-top window replica (picture-in-picture clone) for Linux"
+arch=('x86_64')
+url="https://github.com/mohhakami/quillca"
+license=('Apache')
+depends=(libglvnd libx11 libxcursor libxrandr libxi libxkbcommon libxkbcommon-x11 gcc-libs)
+makedepends=(cargo)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+	cd "$pkgname-$pkgver"
+	export RUSTUP_TOOLCHAIN=stable
+	cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+	cd "$pkgname-$pkgver"
+	export RUSTUP_TOOLCHAIN=stable
+	export CARGO_TARGET_DIR=target
+	cargo build --frozen --release
+}
+
+package() {
+	cd "$pkgname-$pkgver"
+	install -Dm755 target/release/quillca "$pkgdir/usr/bin/quillca"
+	install -Dm644 packaging/quillca.desktop "$pkgdir/usr/share/applications/quillca.desktop"
+	install -Dm644 assets/quillca.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/quillca.svg"
+	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/quillca/LICENSE"
+}
+
+# ---------------------------------------------------------------------------
+# quillca-git (VCS variant)
+#
+# To track the latest commit instead of a release tag, copy this PKGBUILD and:
+#   - pkgname=quillca-git
+#   - add  provides=('quillca')  and  conflicts=('quillca')
+#   - makedepends=(cargo git)
+#   - source=("git+$url.git")   sha256sums=('SKIP')
+#   - drop the v$pkgver tarball; in prepare()/build()/package() use
+#     cd "$pkgname" (the cloned dir name) instead of "$pkgname-$pkgver"
+#   - add a pkgver() function:
+#       pkgver() {
+#       	cd "$pkgname"
+#       	git describe --long --tags 2>/dev/null | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g' \
+#       		|| printf "r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+#       }
+# ---------------------------------------------------------------------------

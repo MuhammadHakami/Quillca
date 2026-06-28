@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Quillca
+GenericName=Window Replica
+Comment=Live always-on-top replica of another window
+Exec=quillca
+Icon=quillca
+Terminal=false
+Categories=Utility;Graphics;
+Keywords=replica;pip;always-on-top;mirror;picture-in-picture;
