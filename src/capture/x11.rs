@@ -72,6 +72,7 @@ impl Source {
         let pixmap = name_pixmap(&conn, window)?;
         let shm = attach_shm(&conn, (width as usize) * (height as usize) * BYTES_PER_PIXEL)?;
         let texture = gfx.create_texture()?;
+        gfx.alloc_texture(texture, width as i32, height as i32);
 
         let mut src = Source {
             conn,
@@ -95,6 +96,9 @@ impl Source {
         if !self.dirty {
             return Ok(());
         }
+        // Re-arm damage now (not on every DamageNotify): the source won't emit another event until
+        // this empties the region, so event traffic collapses to our render rate, not the source's.
+        let _ = self.ack_damage();
         let (w, h) = (self.width, self.height);
         self.conn
             .shm_get_image(
@@ -111,7 +115,7 @@ impl Source {
             .reply()?;
         let len = (w as usize) * (h as usize) * BYTES_PER_PIXEL;
         let data = unsafe { std::slice::from_raw_parts(self.shm.addr, len) };
-        gfx.upload_bgra(self.texture, w as i32, h as i32, data);
+        gfx.update_bgra(self.texture, w as i32, h as i32, data);
         self.dirty = false;
         Ok(())
     }
@@ -128,6 +132,7 @@ impl Source {
             detach_shm(&self.conn, &self.shm);
             self.shm = attach_shm(&self.conn, need)?;
         }
+        gfx.alloc_texture(self.texture, w as i32, h as i32); // resize texture storage
         self.dirty = true;
         self.capture(gfx)?;
         Ok(())

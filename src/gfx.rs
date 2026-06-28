@@ -72,8 +72,8 @@ impl Gfx {
         }
     }
 
-    /// Upload BGRA pixel data (X11 ZPixmap byte order on little-endian) into a texture.
-    pub fn upload_bgra(&self, tex: glow::Texture, w: i32, h: i32, data: &[u8]) {
+    /// Allocate texture storage for a given size (call on create + resize, not per frame).
+    pub fn alloc_texture(&self, tex: glow::Texture, w: i32, h: i32) {
         let Some(gl) = &self.gl else { return };
         unsafe {
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
@@ -84,6 +84,26 @@ impl Gfx {
                 w,
                 h,
                 0,
+                glow::BGRA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
+        }
+    }
+
+    /// Upload BGRA pixels into existing storage (X11 ZPixmap byte order on little-endian).
+    /// Cheaper than re-allocating each frame.
+    pub fn update_bgra(&self, tex: glow::Texture, w: i32, h: i32, data: &[u8]) {
+        let Some(gl) = &self.gl else { return };
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            gl.tex_sub_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                0,
+                0,
+                w,
+                h,
                 glow::BGRA,
                 glow::UNSIGNED_BYTE,
                 glow::PixelUnpackData::Slice(Some(data)),

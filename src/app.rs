@@ -236,7 +236,8 @@ impl App {
         let now = Instant::now();
         r.state.last_draw = now;
         r.state.pending = false;
-        // Fold egui's requested repaint (widget animations) into our wakeup schedule.
+        // egui asks for a repaint only when a widget is actually animating; idle returns MAX -> None,
+        // so the loop sleeps. (Safe now that RedrawRequested is no longer fed back to egui.)
         r.state.repaint_at = full
             .viewport_output
             .get(&egui::ViewportId::ROOT)
@@ -340,8 +341,7 @@ impl App {
                 if let Some(i) = self.replicas.iter().position(|r| r.has_source(d.drawable)) {
                     for s in self.replicas[i].sources.iter_mut() {
                         if s.window == d.drawable {
-                            let _ = s.ack_damage();
-                            s.dirty = true; // re-copy on next render
+                            s.dirty = true; // re-copy on next render; damage re-armed there
                         }
                     }
                     // Throttle to --fps: redraw now if enough time has passed, else defer (the
@@ -403,7 +403,11 @@ impl ApplicationHandler<UserEvent> for App {
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(idx) = self.index_of(id) else { return };
 
-        let consumed = {
+        // Feed input to egui, but NOT RedrawRequested — passing the redraw event back to egui makes it
+        // ask for another repaint, which would spin the loop at vsync regardless of --fps.
+        let consumed = if matches!(event, WindowEvent::RedrawRequested) {
+            false
+        } else {
             let r = &mut self.replicas[idx];
             let resp = r.egui_state.on_window_event(&r.window, &event);
             if resp.repaint {
