@@ -28,6 +28,8 @@ pub fn build(ctx: &egui::Context, st: &mut ReplicaState, title: &str) -> UiActio
                     ui.separator();
                     ui.add(egui::Slider::new(&mut st.opacity, 0.05..=1.0).text("opacity"));
                     ui.checkbox(&mut st.aspect_lock, "keep aspect ratio");
+                    ui.checkbox(&mut st.click_through, "click-through (pass clicks beneath)")
+                        .on_hover_text("Applies when the window is unfocused; focus it again to interact.");
                     if ui.selectable_label(st.crop_mode, "crop region (drag)").clicked() {
                         st.crop_mode = !st.crop_mode;
                         st.crop_anchor = None;

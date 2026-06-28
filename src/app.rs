@@ -175,7 +175,6 @@ struct App {
     started: bool,
     interact: Option<Interact>,
     dbg_frames: u64,
-    dbg_cap_ns: u128,
     dbg_at: Instant,
 }
 
@@ -194,7 +193,6 @@ impl App {
             started: false,
             interact: None,
             dbg_frames: 0,
-            dbg_cap_ns: 0,
             dbg_at: Instant::now(),
         }
     }
@@ -205,15 +203,12 @@ impl App {
         if capture::resolve(self.opts.backend) == Backend::Portal {
             return Err("portal backend not built — recompile with `--features portal`".into());
         }
-        // Use winit's own Xlib display + screen so the GLX context and our windows share the connection.
-        let (dpy, screen) = match el.display_handle()?.as_raw() {
-            RawDisplayHandle::Xlib(h) => (
-                h.display.map(|p| p.as_ptr()).unwrap_or(std::ptr::null_mut()),
-                h.screen,
-            ),
+        // winit's own Xlib display, so the EGL context + capture share the same X connection.
+        let dpy = match el.display_handle()?.as_raw() {
+            RawDisplayHandle::Xlib(h) => h.display.map(|p| p.as_ptr()).unwrap_or(std::ptr::null_mut()),
             _ => return Err("not running under X11/Xwayland (forced X11 backend)".into()),
         };
-        let gfx = Gfx::new(dpy, screen)?;
+        let gfx = Gfx::new(dpy)?;
         self.compositor_active = capture::x11::compositor_active(&self.xconn.conn);
 
         let targets = std::mem::take(&mut self.targets); // pre-resolved in run()
@@ -233,7 +228,7 @@ impl App {
         self.gfx = Some(gfx);
         {
             let gfx = self.gfx.as_mut().unwrap();
-            gfx.make_current(self.replicas[0].window_xid)?;
+            gfx.make_current(self.replicas[0].surface)?;
             gfx.ensure_gl()?;
         }
         let gl = self.gfx.as_ref().unwrap().gl().ok_or("GL context init failed")?;
@@ -268,7 +263,7 @@ impl App {
             Some(g) => g,
             None => return UiAction::None,
         };
-        if gfx.make_current(self.replicas[idx].window_xid).is_err() {
+        if gfx.make_current(self.replicas[idx].surface).is_err() {
             return UiAction::None;
         }
         let size = self.replicas[idx].window.inner_size();
@@ -280,9 +275,7 @@ impl App {
             if r.sources.len() <= 1 {
                 // Default path: one source fills the window — no per-frame Vec allocation.
                 if let Some(s) = r.sources.first_mut() {
-                    let t = Instant::now();
                     let _ = s.capture(gfx);
-                    self.dbg_cap_ns += t.elapsed().as_nanos();
                     gfx.draw_tex((0, 0, fb.0, fb.1), s.texture, region, opacity, s.y_inverted);
                 }
             } else {
@@ -312,15 +305,13 @@ impl App {
             &prims,
             &full.textures_delta,
         );
-        gfx.swap(r.window_xid);
+        let _ = gfx.swap(r.surface);
         let now = Instant::now();
         if self.opts.debug {
             self.dbg_frames += 1;
             if self.dbg_at.elapsed() >= Duration::from_secs(1) {
-                let avg = if self.dbg_frames > 0 { self.dbg_cap_ns / self.dbg_frames as u128 } else { 0 };
-                eprintln!("DBG {} fps, capture avg {} us", self.dbg_frames, avg / 1000);
+                eprintln!("quillca: {} fps", self.dbg_frames);
                 self.dbg_frames = 0;
-                self.dbg_cap_ns = 0;
                 self.dbg_at = now;
             }
         }
@@ -354,7 +345,7 @@ impl App {
             return;
         }
         if let Some(gfx) = self.gfx.as_ref() {
-            let _ = gfx.make_current(self.replicas[idx].window_xid);
+            let _ = gfx.make_current(self.replicas[idx].surface);
             self.replicas[idx].destroy(gfx);
         }
         self.replicas.remove(idx);
@@ -368,7 +359,7 @@ impl App {
         if let Some(gfx) = self.gfx.as_ref() {
             for (i, r) in self.replicas.iter_mut().enumerate() {
                 if let Some(pos) = r.sources.iter().position(|s| s.window == window) {
-                    let _ = gfx.make_current(r.window_xid);
+                    let _ = gfx.make_current(r.surface);
                     r.sources[pos].destroy(gfx);
                     r.sources.remove(pos);
                     if r.sources.is_empty() {
@@ -405,7 +396,7 @@ impl App {
         }
         let info = target_info(&self.xconn, next);
         if let Some(gfx) = self.gfx.as_ref() {
-            let _ = gfx.make_current(self.replicas[idx].window_xid);
+            let _ = gfx.make_current(self.replicas[idx].surface);
             for s in &self.replicas[idx].sources {
                 s.destroy(gfx);
             }
@@ -536,7 +527,7 @@ impl App {
             XEvent::ConfigureNotify(c) => {
                 if let Some(i) = self.replicas.iter().position(|r| r.has_source(c.window)) {
                     if let Some(gfx) = self.gfx.as_ref() {
-                        let _ = gfx.make_current(self.replicas[i].window_xid);
+                        let _ = gfx.make_current(self.replicas[i].surface);
                         for s in self.replicas[i].sources.iter_mut() {
                             if s.window == c.window && (s.width != c.width || s.height != c.height) {
                                 let _ = s.on_resize(gfx);

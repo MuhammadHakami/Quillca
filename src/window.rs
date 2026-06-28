@@ -57,7 +57,7 @@ impl ReplicaState {
 
 pub struct Replica {
     pub window: Window,
-    pub window_xid: u32,
+    pub surface: khronos_egl::Surface,
     pub sources: Vec<Source>,
     pub egui_ctx: egui::Context,
     pub egui_state: egui_winit::State,
@@ -96,6 +96,7 @@ impl Replica {
             RawWindowHandle::Xcb(h) => h.window.get(),
             _ => return Err("replica window is not an X11 window".into()),
         };
+        let surface = gfx.create_surface(window_xid)?;
 
         let egui_ctx = egui::Context::default();
         apply_theme(&egui_ctx);
@@ -110,7 +111,7 @@ impl Replica {
 
         Ok(Replica {
             window,
-            window_xid,
+            surface,
             sources: Vec::new(),
             egui_ctx,
             egui_state,
@@ -147,6 +148,7 @@ impl Replica {
         for s in &self.sources {
             s.destroy(gfx);
         }
+        gfx.destroy_surface(self.surface);
     }
 }
 

@@ -1,14 +1,12 @@
-//! Capture backends. v1 ships the X11 zero-copy engine (GLX); portal/PipeWire is an opt-in feature
-//! and Windows/macOS land in milestone 2 — all behind this module so `app` stays backend-agnostic.
+//! Capture backends. v1 ships the X11 engine (EGL + DRI3 dma-buf, XShm fallback); portal/PipeWire is
+//! an opt-in feature and Windows/macOS land in milestone 2 — all behind this module.
 
 pub mod x11;
 
-use x11rb::connection::Connection;
-use x11rb::protocol::xproto::ConnectionExt as _;
-
 use crate::R;
 use crate::config::Backend;
-use crate::glx::{self, Glx};
+use crate::gfx;
+use crate::glx;
 
 /// Resolve `Backend::Auto` to a concrete choice. Today the only built-in backend is X11;
 /// `portal` becomes selectable when that feature is compiled in.
@@ -19,7 +17,7 @@ pub fn resolve(requested: Backend) -> Backend {
     }
 }
 
-/// `--probe`: report the environment and whether the X11 (GLX) zero-copy path works here.
+/// `--probe`: report the environment and whether the X11 (EGL + DRI3 dma-buf) path works here.
 pub fn probe() -> R<()> {
     let env = |k: &str| std::env::var(k).unwrap_or_else(|_| "(unset)".into());
     println!("quillca probe");
@@ -30,25 +28,23 @@ pub fn probe() -> R<()> {
         env("DISPLAY")
     );
 
-    println!("\nX11 backend (GLX render + MIT-SHM capture):");
-    println!("  MIT-SHM (capture)   : {}", yn(shm_available()));
-    match glx::open_default() {
-        Ok((dpy, screen)) => match Glx::new(dpy, screen) {
-            Ok(mut g) => {
-                println!("  GLX server vendor   : {}", g.server_vendor());
-                match probe_renderer(&mut g) {
-                    Ok(r) => {
-                        let hw = !r.to_lowercase().contains("llvmpipe") && !r.to_lowercase().contains("softpipe");
-                        println!("  GL renderer         : {r}");
-                        println!("  hardware accel      : {}", yn(hw));
-                        println!("  => X11 capture      : {}", if hw { "WORKS (hardware compositing)" } else { "WORKS (software GL)" });
-                    }
-                    Err(e) => println!("  GL renderer         : (could not create a GL context: {e})"),
-                }
-            }
-            Err(e) => println!("  GLX init failed: {e}"),
-        },
-        Err(e) => println!("  {e}"),
+    println!("\nX11 backend (EGL render + DRI3 dma-buf capture):");
+    println!("  MIT-SHM (fallback)  : {}", yn(shm_available()));
+    println!("  DRI3 (dma-buf)      : {}", yn(dri3_available()));
+    match glx::open_default().map_err(Into::into).and_then(gfx::egl_capability) {
+        Ok(c) => {
+            let hw = c.renderer.as_deref().map(|r| !r.to_lowercase().contains("llvmpipe")).unwrap_or(false);
+            println!("  EGL                 : {} ({})", c.version, c.vendor);
+            println!("  GL renderer         : {}", c.renderer.as_deref().unwrap_or("(unavailable)"));
+            println!("  hardware accel      : {}", yn(hw));
+            println!("  dma_buf import      : {}", yn(c.dmabuf_import));
+            let zero_copy = hw && c.dmabuf_import && dri3_available();
+            println!(
+                "  => capture          : {}",
+                if zero_copy { "ZERO-COPY dma-buf (fast, hardware)" } else { "XShm readback (works, slower)" }
+            );
+        }
+        Err(e) => println!("  EGL init failed: {e}"),
     }
 
     println!("\nportal backend (xdg-desktop-portal + PipeWire):");
@@ -56,25 +52,21 @@ pub fn probe() -> R<()> {
     Ok(())
 }
 
-/// Create a throwaway 1x1 X pixmap and read GL_RENDERER through it.
-fn probe_renderer(g: &mut Glx) -> R<String> {
-    let (conn, screen_num) = x11rb::rust_connection::RustConnection::connect(None)?;
-    let root = conn.setup().roots[screen_num].root;
-    let depth = conn.setup().roots[screen_num].root_depth;
-    let pixmap = conn.generate_id()?;
-    conn.create_pixmap(depth, pixmap, root, 1, 1)?;
-    conn.flush()?;
-    let r = g.renderer(pixmap).ok_or("could not make a GL context current")?;
-    let _ = conn.free_pixmap(pixmap);
-    let _ = conn.flush();
-    Ok(r)
-}
-
 fn shm_available() -> bool {
     use x11rb::protocol::shm::ConnectionExt as _;
     (|| -> R<bool> {
         let (conn, _) = x11rb::rust_connection::RustConnection::connect(None)?;
         conn.shm_query_version()?.reply()?;
+        Ok(true)
+    })()
+    .unwrap_or(false)
+}
+
+fn dri3_available() -> bool {
+    use x11rb::protocol::dri3::ConnectionExt as _;
+    (|| -> R<bool> {
+        let (conn, _) = x11rb::rust_connection::RustConnection::connect(None)?;
+        conn.dri3_query_version(1, 2)?.reply()?;
         Ok(true)
     })()
     .unwrap_or(false)
