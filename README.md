@@ -48,13 +48,13 @@ cargo install --path .        # or: cargo build --release  →  target/release/q
 
 ## Usage
 
-Run with no arguments and **click the window you want to mirror**:
+Run with no arguments to **list the capturable windows** and how to pick one:
 
 ```sh
 quillca
 ```
 
-Or name targets explicitly (repeatable):
+Then name targets explicitly (repeatable):
 
 ```sh
 quillca --list                          # list capturable windows (id, size, title)
@@ -86,9 +86,10 @@ quillca --title Logs --region 0,0,1,0.2 --click-through   # crop to the top stri
 | hover | show the control strip (opacity, aspect, crop, reset, close) |
 | drag | move the window |
 | scroll | resize (keeps aspect unless `--no-aspect`) |
-| `Esc` / `q` | close this replica |
-| **Super+Shift+C** | toggle click-through (global) |
-| **Super+Shift+Q** | quit all replicas (global) |
+| `Esc` / `q` | close this replica (close all → quit) |
+
+No global keyboard/pointer grabs, so GNOME/Wayland never shows a "Remote Desktop" permission prompt.
+(`--pick` is the one exception — it grabs the pointer to read a click, and may prompt on Wayland.)
 
 Check your machine before reporting issues:
 
@@ -113,12 +114,6 @@ Rendering is one shared **GLX** GL context (`glow`) with an `egui` overlay for t
 no Qt, no webview. The app's own window is always an **X11/Xwayland client** (winit forced to X11) so
 `_NET_WM_STATE_ABOVE` (always-on-top) and input pass-through work reliably even on GNOME/Wayland, where a
 native Wayland client can't request always-on-top.
-
-> **Why GLX, not EGL, on X11?** On NVIDIA's proprietary driver, `eglGetDisplay(EGL_DEFAULT_DISPLAY)`
-> falls back to Mesa → **llvmpipe (software)**; GLX routes to the NVIDIA vendor for true hardware
-> acceleration. **Why MIT-SHM, not `GLX_EXT_texture_from_pixmap`?** The zero-copy texture-from-pixmap
-> path renders **black** for composite window pixmaps under NVIDIA-Xwayland, so the shared-memory copy is
-> the portable path that actually works on every driver. (EGL+dmabuf is reserved for the Wayland backend.)
 
 ## Performance
 
@@ -167,44 +162,27 @@ The release profile is tuned for size and speed (`lto`, `opt-level=3`, `codegen-
 
 ### Run it after building
 
-Run the binary straight from the build tree — no install needed:
+Run it straight from the build tree (same flags as [Usage](#usage)):
 
 ```sh
-./target/release/quillca                      # click a window to mirror it
-./target/release/quillca --probe              # check this machine works
-./target/release/quillca --list               # list capturable windows
+./target/release/quillca                 # list windows
 ./target/release/quillca --title Firefox --opacity 0.85
-./target/release/quillca --id 0x04e00003 --fps 30
-./target/release/quillca --help               # all flags
 ```
 
-(All flags and runtime controls are in [Usage](#usage) above — they're identical whether you run the
-built binary, a `cargo install` copy, or the AUR package.)
-
-For convenience, put it on your `PATH` so you can just type `quillca`:
-
-```sh
-cargo install --path .        # installs to ~/.cargo/bin/quillca  (ensure ~/.cargo/bin is on PATH)
-# then:
-quillca --title mpv
-```
-
-Optional — install system-wide with the desktop launcher + icon (so it shows in your app menu), the
-same paths the AUR package uses:
-
-```sh
-sudo install -Dm755 target/release/quillca            /usr/bin/quillca
-sudo install -Dm644 packaging/quillca.desktop         /usr/share/applications/quillca.desktop
-sudo install -Dm644 assets/quillca.svg                /usr/share/icons/hicolor/scalable/apps/quillca.svg
-```
-
-## Known notes
-
-- **NVIDIA + Xwayland** prints a harmless `Xlib: extension "NV-GLX" missing` flood; Quillca filters it
-  out of normal runs (use `--debug` to see raw stderr). It does not occur on a native X11 session.
-- A few **native-Wayland-only** windows aren't visible to the X11 backend until you build the `portal`
-  feature.
+To type just `quillca` from anywhere: `cargo install --path .` (puts it on your `PATH`).
 
 ## License
 
 [Apache-2.0](LICENSE). Contributions welcome.
+
+## Notes & rationale
+
+- **Why GLX, not EGL, on X11?** On NVIDIA's proprietary driver, `eglGetDisplay(EGL_DEFAULT_DISPLAY)`
+  falls back to Mesa → llvmpipe (software); GLX routes to the NVIDIA vendor for true hardware acceleration.
+- **Why MIT-SHM, not `GLX_EXT_texture_from_pixmap`?** The zero-copy texture-from-pixmap path renders
+  **black** for composite window pixmaps under NVIDIA-Xwayland, so the shared-memory copy is the portable
+  path that works on every driver. (EGL+dmabuf is reserved for the Wayland backend.)
+- **NVIDIA + Xwayland** prints a harmless `Xlib: extension "NV-GLX" missing` flood; Quillca filters it
+  out of normal runs (use `--debug` to see raw stderr). It does not occur on a native X11 session.
+- A few **native-Wayland-only** windows aren't visible to the X11 backend until you build the `portal`
+  feature.
