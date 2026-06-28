@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
@@ -95,20 +95,25 @@ pub fn run(opts: Options) -> R<()> {
     }
     let xconn = Xconn::connect()?;
 
-    // No target requested → just list windows and how to choose one, then exit. (Doing nothing that
-    // grabs global input means GNOME/Wayland never shows the "Remote Desktop" portal prompt.)
-    if opts.targets.is_empty() {
-        xconn.print_list()?;
-        println!("\nLaunch with:  quillca --title <name>   |   quillca --id <0x..>   |   quillca --pick");
-        return Ok(());
-    }
-
-    // Resolve targets (including interactive --pick) BEFORE spawning the reader thread: two threads
-    // waiting on one x11rb connection would race for the ButtonPress, so pick single-threaded here.
-    let targets = resolve_targets(&xconn, &opts)?;
-    if targets.is_empty() {
-        return Err("no matching window found (try `quillca --list`)".into());
-    }
+    // Resolve targets BEFORE spawning the reader thread (so any --pick owns the connection alone).
+    // No target → auto-mirror the most-recently-active browser window (grab-free: just reads the
+    // window list, so GNOME/Wayland never shows the Remote Desktop prompt).
+    let targets = if opts.targets.is_empty() {
+        match default_target(&xconn) {
+            Some(w) => vec![target_info(&xconn, w)],
+            None => {
+                xconn.print_list()?;
+                println!("\n(no window to mirror — open a browser, or pass --title/--id)");
+                return Ok(());
+            }
+        }
+    } else {
+        let t = resolve_targets(&xconn, &opts)?;
+        if t.is_empty() {
+            return Err("no matching window found (try `quillca --list`)".into());
+        }
+        t
+    };
 
     let mut builder = EventLoop::<UserEvent>::with_user_event();
     builder.with_x11();
@@ -360,6 +365,48 @@ impl App {
         }
     }
 
+    /// Switch the mirrored source to the next/prev candidate window (browsers first). Grab-free —
+    /// recomputes the live list each press so opened/closed windows are reflected.
+    fn switch_source(&mut self, idx: usize, dir: i32) {
+        if self.opts.grid {
+            return;
+        }
+        let cands = candidates(&self.xconn);
+        if cands.len() < 2 {
+            return;
+        }
+        let cur = match self.replicas[idx].sources.first() {
+            Some(s) => s.window,
+            None => return,
+        };
+        let pos = cands.iter().position(|&w| w == cur).unwrap_or(0) as i32;
+        let next = cands[(pos + dir).rem_euclid(cands.len() as i32) as usize];
+        if next == cur {
+            return;
+        }
+        let info = target_info(&self.xconn, next);
+        if let Some(gfx) = self.gfx.as_ref() {
+            let _ = gfx.make_current(self.replicas[idx].window_xid);
+            for s in &self.replicas[idx].sources {
+                s.destroy(gfx);
+            }
+            self.replicas[idx].sources.clear();
+            match Source::new(self.xconn.conn.clone(), gfx, next, self.compositor_active) {
+                Ok(src) => self.replicas[idx].sources.push(src),
+                Err(e) => {
+                    eprintln!("quillca: switch failed: {e}");
+                    return;
+                }
+            }
+        }
+        self.replicas[idx].title = info.1;
+        let size = scale_to_fit(info.2.0, info.2.1, 640, 420);
+        let _ = self.replicas[idx]
+            .window
+            .request_inner_size(LogicalSize::new(size.0 as f64, size.1 as f64));
+        self.replicas[idx].window.request_redraw();
+    }
+
     /// Start a grab-free move/resize from the current pointer position + window geometry.
     fn begin_interact(&mut self, idx: usize) {
         let r = &self.replicas[idx];
@@ -575,6 +622,11 @@ impl ApplicationHandler<UserEvent> for App {
                     match ke.logical_key {
                         Key::Named(NamedKey::Escape) => self.close(el, idx),
                         Key::Character(ref c) if c.as_str() == "q" => self.close(el, idx),
+                        // Cycle the mirrored source between browser windows (→/n next, ←/p prev).
+                        Key::Named(NamedKey::ArrowRight) => self.switch_source(idx, 1),
+                        Key::Named(NamedKey::ArrowLeft) => self.switch_source(idx, -1),
+                        Key::Character(ref c) if c.as_str() == "n" => self.switch_source(idx, 1),
+                        Key::Character(ref c) if c.as_str() == "p" => self.switch_source(idx, -1),
                         // Toggle click-through while focused (local key, no global grab).
                         Key::Character(ref c) if c.as_str() == "c" => {
                             let r = &mut self.replicas[idx];
@@ -640,6 +692,45 @@ fn scale_to_fit(w: u32, h: u32, mw: u32, mh: u32) -> (u32, u32) {
     }
     let s = (mw as f32 / w as f32).min(mh as f32 / h as f32);
     ((w as f32 * s) as u32, (h as f32 * s) as u32)
+}
+
+/// WM_CLASS substrings that identify a web browser.
+const BROWSERS: &[&str] = &[
+    "firefox", "mozilla", "librewolf", "waterfox", "floorp", "zen",
+    "chrome", "chromium", "brave", "vivaldi", "opera", "edge", "msedge",
+    "tor browser", "palemoon", "qutebrowser", "epiphany", "midori", "falkon",
+];
+
+fn is_browser(class: &str) -> bool {
+    !class.is_empty() && BROWSERS.iter().any(|b| class.contains(b))
+}
+
+fn target_info(xconn: &Xconn, w: u32) -> (u32, String, (u32, u32)) {
+    let (gw, gh) = xconn.geometry(w).unwrap_or((640, 400));
+    (w, xconn.title(w), (gw as u32, gh as u32))
+}
+
+/// Topmost browser window (≈ last active), else the topmost window, else none.
+fn default_target(xconn: &Xconn) -> Option<u32> {
+    let mut stack = xconn.client_list_stacking();
+    if stack.is_empty() {
+        stack = xconn.client_list().unwrap_or_default();
+    }
+    let topmost_first: Vec<u32> = stack.into_iter().rev().collect();
+    topmost_first
+        .iter()
+        .copied()
+        .find(|&w| is_browser(&xconn.wm_class(w)))
+        .or_else(|| topmost_first.into_iter().next())
+}
+
+/// Windows to cycle through: browsers (if ≥2) else all, sorted by id for stable next/prev.
+fn candidates(xconn: &Xconn) -> Vec<u32> {
+    let all = xconn.client_list().unwrap_or_default();
+    let browsers: Vec<u32> = all.iter().copied().filter(|&w| is_browser(&xconn.wm_class(w))).collect();
+    let mut list = if browsers.len() >= 2 { browsers } else { all };
+    list.sort_unstable();
+    list
 }
 
 #[cfg(test)]

@@ -170,7 +170,27 @@ impl Xconn {
         Some((t.dst_x as i32, t.dst_y as i32, g.width, g.height))
     }
 
-    fn client_list_stacking(&self) -> Vec<Window> {
+    /// WM_CLASS "class" part, lowercased (e.g. "firefox", "brave-browser"). Empty if unset.
+    pub fn wm_class(&self, w: Window) -> String {
+        let reply = self
+            .conn
+            .get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
+            .ok()
+            .and_then(|c| c.reply().ok());
+        match reply {
+            Some(r) if !r.value.is_empty() => {
+                // value is "instance\0class\0"; prefer the class (second field).
+                let mut parts = r.value.split(|&b| b == 0).filter(|s| !s.is_empty());
+                let instance = parts.next().unwrap_or(b"");
+                let class = parts.next().unwrap_or(instance);
+                String::from_utf8_lossy(class).to_lowercase()
+            }
+            _ => String::new(),
+        }
+    }
+
+    /// Windows bottom-to-top (EWMH stacking). Empty if the WM doesn't publish it.
+    pub fn client_list_stacking(&self) -> Vec<Window> {
         self.conn
             .get_property(false, self.root, self.atoms._NET_CLIENT_LIST_STACKING, AtomEnum::WINDOW, 0, u32::MAX)
             .ok()

@@ -48,13 +48,14 @@ cargo install --path .        # or: cargo build --release  →  target/release/q
 
 ## Usage
 
-Run with no arguments to **list the capturable windows** and how to pick one:
+Run with no arguments — it **auto-mirrors your last-active browser window** and you can cycle to
+other browsers with the arrow keys:
 
 ```sh
 quillca
 ```
 
-Then name targets explicitly (repeatable):
+Or name targets explicitly (repeatable):
 
 ```sh
 quillca --list                          # list capturable windows (id, size, title)
@@ -87,6 +88,7 @@ quillca --title Logs --region 0,0,1,0.2 --click-through   # crop to the top stri
 | **drag interior** | move the window (grab-free — no "Remote Desktop" prompt) |
 | **drag edge/corner** | resize (resize cursor shown; e.g. top-left corner) |
 | scroll | resize (keeps aspect unless `--no-aspect`) |
+| **`←` / `→`** (or `n` / `p`) | switch source — cycle between browser windows |
 | `c` (while focused) | toggle click-through |
 | `Esc` / `q` | close this replica (close all → quit) |
 

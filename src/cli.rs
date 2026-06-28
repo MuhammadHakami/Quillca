@@ -15,7 +15,7 @@ pub const HELP: &str = "\
 quillca — live always-on-top window replica
 
 USAGE:
-    quillca [OPTIONS]                 with no target, lists windows and how to choose one
+    quillca [OPTIONS]                 with no target, auto-mirrors the last-active browser window
 
 TARGETS (repeatable):
     --id <xid>                   replicate window by id (decimal or 0x-hex; see --list)
@@ -42,6 +42,7 @@ RUNTIME (per replica window):
     right-click                  options menu (opacity, aspect, crop, close)
     drag interior                move the window      drag edge/corner: resize
     scroll                       resize        Esc / q: close      close all: quit
+    arrow / n / p                switch source — cycle between browser windows
     c  (while focused)           toggle click-through (also auto-suspends when you focus the window)
 ";
 
