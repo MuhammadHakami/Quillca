@@ -18,6 +18,28 @@ all-Rust, fewest dependencies that don't force reinventing system primitives.**
 - Dev libs present: x11, xcb, xcomposite, xdamage, xfixes, egl 1.5, gl, glesv2, libpipewire 1.6.
 - xdg-desktop-portal present (gnome.portal).
 
+## Cross-platform stance (decided 2026-06-28)
+
+Goal: native on Windows, macOS, Linux. **Tauri was evaluated and rejected** — it has no API to
+capture another window, its IPC is message-passing with no zero-copy to the webview (a community
+benchmark hit ~300 ms/frame piping frames to a canvas), and its own docs steer live-frame rendering
+to egui-in-Rust anyway. A webview layer directly violates the zero-I/O / minimal-footprint / high-FPS
+requirements. The chosen stack (`winit` + `glow` + `egui`) is *already* cross-platform (always-on-top,
+transparency, borderless, click-through, multi-window on all three OSes) at ~30–60 MB RAM vs Tauri's ~150 MB.
+
+The only OS-specific code is the capture backend, behind the `Capturer` trait:
+
+| OS | native zero-copy capture |
+|----|--------------------------|
+| Linux X11 | XComposite + EGLImage → GL texture (M1) |
+| Linux Wayland | xdg-desktop-portal + PipeWire dmabuf (M1, `portal` feature) |
+| Windows | Windows.Graphics.Capture → D3D11 texture (M2) |
+| macOS | ScreenCaptureKit → IOSurface → GL texture (M2) |
+
+**Delivery = Linux-first.** Milestone 1: a polished, profiled, fully-working Linux app (verifiable on
+the dev machine). Milestone 2: Windows + macOS backends drop into the trait, with GitHub Actions CI
+building all three OSes. Module layout is cfg-gated from day one so M2 adds files, not rewrites.
+
 ## Core principles
 
 1. **App window is always an X11/Xwayland client.** Forced X11 winit backend so `_NET_WM_STATE_ABOVE`

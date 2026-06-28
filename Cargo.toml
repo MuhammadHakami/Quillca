@@ -2,14 +2,36 @@
 name = "quillca"
 version = "0.1.0"
 edition = "2024"
+description = "Live always-on-top window replica (picture-in-picture clone) for Linux — featherlight, zero-copy."
+license = "Apache-2.0"
+repository = "https://github.com/mohhakami/quillca"
+readme = "README.md"
+keywords = ["always-on-top", "pip", "window", "mirror", "x11"]
+categories = ["gui"]
 
 [dependencies]
 egui = "0.35.0"
 egui-winit = { version = "0.35.0", default-features = false, features = ["links", "wayland", "x11"] }
 egui_glow = "0.35.0"
 glow = "0.17.0"
-khronos-egl = { version = "6.0.0", features = ["dynamic"] }
 pico-args = "0.5.0"
 raw-window-handle = "0.6.2"
 winit = "0.30.13"
 x11rb = { version = "0.13.2", features = ["composite", "damage", "xfixes", "render", "shape"] }
+
+[features]
+default = []
+# Linux-Wayland capture via xdg-desktop-portal + PipeWire. Opt-in: heavier deps, needed only where
+# the X11 backend can't see native-Wayland windows / NVIDIA-Xwayland refuses the pixmap import.
+# Deps are wired in capture/portal.rs when the backend is implemented (probe-driven).
+portal = []
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+opt-level = 1

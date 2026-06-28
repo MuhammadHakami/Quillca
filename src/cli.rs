@@ -1,0 +1,126 @@
+//! CLI parsing (pico-args). Zero config files — flags are the whole configuration surface.
+
+use crate::R;
+use crate::config::{Backend, Options, Region, Target};
+
+pub enum Cli {
+    Run(Options),
+    List,
+    Probe,
+    Help,
+    Version,
+}
+
+pub const HELP: &str = "\
+quillca — live always-on-top window replica
+
+USAGE:
+    quillca [OPTIONS]                 launch replicas (interactive pick if no target given)
+
+TARGETS (repeatable; omit to click-pick a window):
+    --id <xid>                   replicate window by id (decimal or 0x-hex; see --list)
+    --title <substr>             replicate first window whose title contains <substr>
+    --pick                       click to pick a window (added automatically if no target)
+
+OPTIONS:
+    --backend <auto|x11|portal>  capture backend (default: auto)
+    --fps <n>                    max redraw rate; lower = lighter (default: 60)
+    --opacity <0.0..1.0>         window opacity (default: 1.0)
+    --region <x,y,w,h>           crop to a normalized sub-rectangle of the source (0..1)
+    --grid                       tile all targets inside ONE window instead of separate windows
+    --click-through              clicks pass through the replica to whatever is beneath
+    --no-aspect                  allow free resize (default keeps the source aspect ratio)
+    --debug                      log to stderr
+
+ACTIONS:
+    --list                       list capturable windows and exit
+    --probe                      test which capture backends work on this machine and exit
+    -h, --help                   show this help
+    -V, --version                show version
+
+RUNTIME (per replica window):
+    right-click                  context menu (opacity, aspect, click-through, crop, close)
+    drag                         move        scroll: resize        Esc/q: close window
+    Super+Shift+Q                quit all
+";
+
+pub fn parse() -> R<Cli> {
+    let mut a = pico_args::Arguments::from_env();
+
+    if a.contains(["-h", "--help"]) {
+        return Ok(Cli::Help);
+    }
+    if a.contains(["-V", "--version"]) {
+        return Ok(Cli::Version);
+    }
+    if a.contains("--list") {
+        return Ok(Cli::List);
+    }
+    if a.contains("--probe") {
+        return Ok(Cli::Probe);
+    }
+
+    let mut o = Options::default();
+
+    o.backend = match a.opt_value_from_str::<_, String>("--backend")?.as_deref() {
+        None | Some("auto") => Backend::Auto,
+        Some("x11") => Backend::X11,
+        Some("portal") => Backend::Portal,
+        Some(other) => return Err(format!("unknown backend '{other}' (auto|x11|portal)").into()),
+    };
+    if let Some(fps) = a.opt_value_from_str("--fps")? {
+        o.fps = fps;
+    }
+    if let Some(op) = a.opt_value_from_str::<_, f32>("--opacity")? {
+        o.opacity = op.clamp(0.05, 1.0);
+    }
+    o.region = a.opt_value_from_fn("--region", parse_region)?;
+    o.grid = a.contains("--grid");
+    o.click_through = a.contains("--click-through");
+    o.aspect_lock = !a.contains("--no-aspect");
+    o.debug = a.contains("--debug");
+
+    for id in a.values_from_fn("--id", parse_xid)? {
+        o.targets.push(Target::Id(id));
+    }
+    for t in a.values_from_str::<_, String>("--title")? {
+        o.targets.push(Target::Title(t));
+    }
+    let pick_count = a.values_from_fn("--pick", |_| Ok::<_, std::convert::Infallible>(()))?.len();
+    for _ in 0..pick_count {
+        o.targets.push(Target::Pick);
+    }
+
+    let rest = a.finish();
+    if !rest.is_empty() {
+        return Err(format!("unexpected arguments: {rest:?}").into());
+    }
+
+    // No explicit target -> interactive pick (sensible default, still overridable).
+    if o.targets.is_empty() {
+        o.targets.push(Target::Pick);
+    }
+    Ok(Cli::Run(o))
+}
+
+/// Parse an X11 window id: `0x1c00007` (hex) or `29360135` (decimal).
+fn parse_xid(s: &str) -> Result<u32, String> {
+    let r = if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16)
+    } else {
+        s.parse::<u32>()
+    };
+    r.map_err(|_| format!("invalid window id '{s}'"))
+}
+
+/// Parse `x,y,w,h` as four 0..1 floats.
+fn parse_region(s: &str) -> Result<Region, String> {
+    let p: Vec<f32> = s
+        .split(',')
+        .map(|t| t.trim().parse::<f32>().map_err(|_| format!("invalid region number in '{s}'")))
+        .collect::<Result<_, _>>()?;
+    if p.len() != 4 {
+        return Err(format!("region must be x,y,w,h (got '{s}')"));
+    }
+    Ok(Region { x: p[0], y: p[1], w: p[2], h: p[3] }.sanitized())
+}
