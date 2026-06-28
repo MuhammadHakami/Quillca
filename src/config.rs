@@ -64,7 +64,7 @@ impl Default for Options {
             targets: Vec::new(),
             backend: Backend::Auto,
             fps: 60,
-            opacity: 1.0,
+            opacity: 0.8, // YouTube-popup-ish: slightly translucent by default
             grid: false,
             click_through: false,
             aspect_lock: true,

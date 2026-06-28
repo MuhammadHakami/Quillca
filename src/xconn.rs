@@ -56,6 +56,12 @@ impl Xconn {
         Ok(r.value32().map(|it| it.collect()).unwrap_or_default())
     }
 
+    /// Global pointer position (root coords) and button mask — for grab-free window move/resize.
+    pub fn pointer(&self) -> Option<(i32, i32, u16)> {
+        let p = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
+        Some((p.root_x as i32, p.root_y as i32, u16::from(p.mask)))
+    }
+
     /// Print the capturable window list (id, size, title) to stdout.
     pub fn print_list(&self) -> R<()> {
         let mut wins = self.list()?;

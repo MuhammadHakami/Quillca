@@ -1,5 +1,6 @@
-//! egui overlay: an auto-hiding control strip (shown on hover) and a drag-to-select crop mode.
-//! Drawn on top of the GL-composited capture. Drag-to-move / scroll-to-resize live in `app` (winit).
+//! egui overlay. Nothing covers the window by default — options live in a **right-click menu** that
+//! pops up only on demand. Drag-to-move / scroll-to-resize live in `app` (winit), so the whole window
+//! is draggable whenever the menu is closed.
 
 use crate::config::Region;
 use crate::window::ReplicaState;
@@ -12,36 +13,40 @@ pub enum UiAction {
 
 pub fn build(ctx: &egui::Context, st: &mut ReplicaState, title: &str) -> UiAction {
     let mut action = UiAction::None;
-    let hovered = ctx.input(|i| i.pointer.has_pointer());
 
-    if hovered || st.crop_mode {
-        egui::Area::new(egui::Id::new("quillca_ctrl"))
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 6.0))
+    if st.show_menu {
+        let pos = egui::pos2(st.menu_pos.0, st.menu_pos.1);
+        let area = egui::Area::new(egui::Id::new("quillca_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .constrain(true)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let label = if title.is_empty() { "Quillca" } else { title };
-                        ui.label(egui::RichText::new(trim(label, 28)).strong());
-                        ui.separator();
-                        ui.add(
-                            egui::Slider::new(&mut st.opacity, 0.05..=1.0)
-                                .show_value(false)
-                                .text("opacity"),
-                        );
-                        ui.checkbox(&mut st.aspect_lock, "aspect");
-                        if ui.selectable_label(st.crop_mode, "crop").clicked() {
-                            st.crop_mode = !st.crop_mode;
-                            st.crop_anchor = None;
-                        }
-                        if ui.button("⟲").on_hover_text("reset crop").clicked() {
-                            action = UiAction::ResetCrop;
-                        }
-                        if ui.button("✕").on_hover_text("close (Esc)").clicked() {
-                            action = UiAction::Close;
-                        }
-                    });
+                    ui.set_max_width(230.0);
+                    let label = if title.is_empty() { "Quillca" } else { title };
+                    ui.label(egui::RichText::new(trim(label, 30)).strong());
+                    ui.separator();
+                    ui.add(egui::Slider::new(&mut st.opacity, 0.05..=1.0).text("opacity"));
+                    ui.checkbox(&mut st.aspect_lock, "keep aspect ratio");
+                    if ui.selectable_label(st.crop_mode, "crop region (drag)").clicked() {
+                        st.crop_mode = !st.crop_mode;
+                        st.crop_anchor = None;
+                        st.show_menu = false;
+                    }
+                    if ui.button("reset crop").clicked() {
+                        action = UiAction::ResetCrop;
+                        st.show_menu = false;
+                    }
+                    ui.separator();
+                    if ui.button("close window").clicked() {
+                        action = UiAction::Close;
+                    }
                 });
             });
+        // Click outside the menu dismisses it.
+        if area.response.clicked_elsewhere() {
+            st.show_menu = false;
+        }
     }
 
     if st.crop_mode {
@@ -69,8 +74,6 @@ fn crop_overlay(ctx: &egui::Context, st: &mut ReplicaState) {
             if resp.dragged() {
                 if let (Some((ax, ay)), Some(p)) = (st.crop_anchor, resp.interact_pointer_pos()) {
                     let (cx, cy) = norm(p);
-                    // ponytail: crop is in window/screen space; if it ends up vertically inverted
-                    // vs the source on some driver, flip y here (it tracks the shader's flip_y).
                     st.region = Region {
                         x: ax.min(cx),
                         y: ay.min(cy),

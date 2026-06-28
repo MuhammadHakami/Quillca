@@ -5,12 +5,12 @@
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::platform::x11::EventLoopBuilderExtX11;
-use winit::window::WindowId;
+use winit::window::{CursorIcon, WindowId};
 
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use x11rb::connection::Connection;
@@ -27,6 +27,66 @@ use crate::xconn::Xconn;
 /// Events forwarded from the X11 reader thread into the winit loop.
 pub enum UserEvent {
     X11(XEvent),
+}
+
+/// Which part of a window the pointer grabbed: interior = move, edges/corners = resize.
+#[derive(Clone, Copy, PartialEq)]
+enum Edge {
+    Move,
+    N,
+    S,
+    E,
+    W,
+    Ne,
+    Nw,
+    Se,
+    Sw,
+}
+
+/// An in-progress grab-free move/resize, driven by polling the real pointer (no `_NET_WM_MOVERESIZE`,
+/// so GNOME/Wayland never spins up a RemoteDesktop session).
+#[derive(Clone, Copy)]
+struct Interact {
+    idx: usize,
+    edge: Edge,
+    px0: i32,
+    py0: i32,
+    wx0: i32,
+    wy0: i32,
+    ww0: i32,
+    wh0: i32,
+}
+
+const EDGE_MARGIN: f64 = 14.0; // px from the border that starts a resize
+const MIN_W: i32 = 80;
+const MIN_H: i32 = 60;
+
+fn hit_edge(x: f64, y: f64, w: f64, h: f64) -> Edge {
+    let l = x < EDGE_MARGIN;
+    let r = x > w - EDGE_MARGIN;
+    let t = y < EDGE_MARGIN;
+    let b = y > h - EDGE_MARGIN;
+    match (t, b, l, r) {
+        (true, _, true, _) => Edge::Nw,
+        (true, _, _, true) => Edge::Ne,
+        (_, true, true, _) => Edge::Sw,
+        (_, true, _, true) => Edge::Se,
+        (true, ..) => Edge::N,
+        (_, true, ..) => Edge::S,
+        (_, _, true, _) => Edge::W,
+        (_, _, _, true) => Edge::E,
+        _ => Edge::Move,
+    }
+}
+
+fn cursor_for(edge: Edge) -> CursorIcon {
+    match edge {
+        Edge::Move => CursorIcon::Default,
+        Edge::N | Edge::S => CursorIcon::NsResize,
+        Edge::E | Edge::W => CursorIcon::EwResize,
+        Edge::Nw | Edge::Se => CursorIcon::NwseResize,
+        Edge::Ne | Edge::Sw => CursorIcon::NeswResize,
+    }
 }
 
 pub fn run(opts: Options) -> R<()> {
@@ -108,6 +168,7 @@ struct App {
     replicas: Vec<Replica>,
     compositor_active: bool,
     started: bool,
+    interact: Option<Interact>,
 }
 
 impl App {
@@ -123,6 +184,7 @@ impl App {
             replicas: Vec::new(),
             compositor_active: true,
             started: false,
+            interact: None,
         }
     }
 
@@ -147,12 +209,12 @@ impl App {
 
         // Window shells first (no sources yet — those need a current GL context).
         if self.opts.grid {
-            let r = Replica::new(el, &gfx, &self.opts, (900, 600), "Quillca — grid".into())?;
+            let r = Replica::new(el, &gfx, &self.opts, (900, 600), "Quillca — grid".into(), 0)?;
             self.replicas.push(r);
         } else {
-            for (_, title, (w, h)) in &targets {
+            for (i, (_, title, (w, h))) in targets.iter().enumerate() {
                 let size = scale_to_fit(*w, *h, 640, 420);
-                let r = Replica::new(el, &gfx, &self.opts, size, title.clone())?;
+                let r = Replica::new(el, &gfx, &self.opts, size, title.clone(), i)?;
                 self.replicas.push(r);
             }
         }
@@ -298,6 +360,58 @@ impl App {
         }
     }
 
+    /// Start a grab-free move/resize from the current pointer position + window geometry.
+    fn begin_interact(&mut self, idx: usize) {
+        let r = &self.replicas[idx];
+        let size = r.window.inner_size();
+        let edge = hit_edge(r.state.cursor_px.0, r.state.cursor_px.1, size.width as f64, size.height as f64);
+        let pos = r.window.outer_position().unwrap_or(PhysicalPosition::new(0, 0));
+        if let Some((px, py, _)) = self.xconn.pointer() {
+            self.interact = Some(Interact {
+                idx,
+                edge,
+                px0: px,
+                py0: py,
+                wx0: pos.x,
+                wy0: pos.y,
+                ww0: size.width as i32,
+                wh0: size.height as i32,
+            });
+        }
+    }
+
+    /// Apply the move/resize for the current pointer delta. Borderless windows have inner≈outer, so
+    /// mixing inner-size + outer-position is correct.
+    fn apply_interact(&self, it: Interact, px: i32, py: i32) {
+        let (dx, dy) = (px - it.px0, py - it.py0);
+        let w = &self.replicas[it.idx].window;
+        if it.edge == Edge::Move {
+            let _ = w.set_outer_position(PhysicalPosition::new(it.wx0 + dx, it.wy0 + dy));
+            return;
+        }
+        let left = matches!(it.edge, Edge::W | Edge::Nw | Edge::Sw);
+        let right = matches!(it.edge, Edge::E | Edge::Ne | Edge::Se);
+        let top = matches!(it.edge, Edge::N | Edge::Nw | Edge::Ne);
+        let bottom = matches!(it.edge, Edge::S | Edge::Sw | Edge::Se);
+        let (mut x, mut y, mut ww, mut wh) = (it.wx0, it.wy0, it.ww0, it.wh0);
+        if right {
+            ww = (it.ww0 + dx).max(MIN_W);
+        }
+        if left {
+            ww = (it.ww0 - dx).max(MIN_W);
+            x = it.wx0 + it.ww0 - ww; // keep the opposite edge pinned
+        }
+        if bottom {
+            wh = (it.wh0 + dy).max(MIN_H);
+        }
+        if top {
+            wh = (it.wh0 - dy).max(MIN_H);
+            y = it.wy0 + it.wh0 - wh;
+        }
+        let _ = w.request_inner_size(PhysicalSize::new(ww as u32, wh as u32));
+        let _ = w.set_outer_position(PhysicalPosition::new(x, y));
+    }
+
     fn zoom(&mut self, idx: usize, delta: MouseScrollDelta) {
         let step = match delta {
             MouseScrollDelta::LineDelta(_, y) => y,
@@ -413,9 +527,28 @@ impl ApplicationHandler<UserEvent> for App {
                 self.apply(el, idx, action);
             }
             WindowEvent::Resized(_) => {
-                self.enforce_aspect(idx);
+                if self.interact.is_none() {
+                    self.enforce_aspect(idx);
+                }
                 if let Some(i) = self.index_of(id) {
                     self.replicas[i].window.request_redraw();
+                }
+            }
+            WindowEvent::Focused(focused) => {
+                // Click-through "escape hatch": while the window is focused (alt-tabbed to), make it
+                // interactive so you can use the menu; restore pass-through when focus leaves — so a
+                // game underneath stays clickable without any global shortcut.
+                let r = &self.replicas[idx];
+                let hittest = focused || !r.state.click_through;
+                let _ = r.window.set_cursor_hittest(hittest);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let r = &mut self.replicas[idx];
+                r.state.cursor_px = (position.x, position.y);
+                if self.interact.is_none() && !r.state.show_menu {
+                    let size = r.window.inner_size();
+                    let edge = hit_edge(position.x, position.y, size.width as f64, size.height as f64);
+                    r.window.set_cursor(cursor_for(edge));
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -424,15 +557,29 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
-                if !consumed {
-                    let _ = self.replicas[idx].window.drag_window();
+                // Start a grab-free move (interior) or resize (edge/corner). Driven by polling the
+                // real pointer in about_to_wait — no WM interactive move, so no Remote Desktop prompt.
+                if !consumed && !self.replicas[idx].state.show_menu {
+                    self.begin_interact(idx);
                 }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
+                let r = &mut self.replicas[idx];
+                let ppp = r.window.scale_factor() as f32;
+                r.state.menu_pos = (r.state.cursor_px.0 as f32 / ppp, r.state.cursor_px.1 as f32 / ppp);
+                r.state.show_menu = true;
+                r.window.request_redraw();
             }
             WindowEvent::KeyboardInput { event: ke, .. } if ke.state == ElementState::Pressed => {
                 if !consumed {
                     match ke.logical_key {
                         Key::Named(NamedKey::Escape) => self.close(el, idx),
                         Key::Character(ref c) if c.as_str() == "q" => self.close(el, idx),
+                        // Toggle click-through while focused (local key, no global grab).
+                        Key::Character(ref c) if c.as_str() == "c" => {
+                            let r = &mut self.replicas[idx];
+                            r.state.click_through = !r.state.click_through;
+                        }
                         _ => {}
                     }
                 }
@@ -442,6 +589,20 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        // Drive an in-progress grab-free move/resize by polling the real pointer (~120 Hz, only while
+        // the button is held). No grab/_NET_WM_MOVERESIZE => no Remote Desktop prompt.
+        if let Some(it) = self.interact {
+            match self.xconn.pointer() {
+                Some((px, py, mask)) if (mask & 0x0100) != 0 => {
+                    self.apply_interact(it, px, py);
+                    self.replicas[it.idx].window.request_redraw();
+                    el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(8)));
+                    return;
+                }
+                _ => self.interact = None, // button released (or query failed) -> done
+            }
+        }
+
         // Fire any deferred redraws whose deadline has passed (fps throttle + egui animations);
         // otherwise sleep until the soonest deadline, or indefinitely if nothing is pending (0% CPU).
         let now = Instant::now();

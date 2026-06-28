@@ -83,13 +83,19 @@ quillca --title Logs --region 0,0,1,0.2 --click-through   # crop to the top stri
 
 | Action | Result |
 |--------|--------|
-| hover | show the control strip (opacity, aspect, crop, reset, close) |
-| drag | move the window |
+| **right-click** | options menu (opacity, keep-aspect, crop, reset, close) — nothing covers the view otherwise |
+| **drag interior** | move the window (grab-free — no "Remote Desktop" prompt) |
+| **drag edge/corner** | resize (resize cursor shown; e.g. top-left corner) |
 | scroll | resize (keeps aspect unless `--no-aspect`) |
+| `c` (while focused) | toggle click-through |
 | `Esc` / `q` | close this replica (close all → quit) |
 
-No global keyboard/pointer grabs, so GNOME/Wayland never shows a "Remote Desktop" permission prompt.
-(`--pick` is the one exception — it grabs the pointer to read a click, and may prompt on Wayland.)
+Move/resize are done by repositioning the window directly (a plain X `ConfigureWindow`), **not** the
+WM interactive-move — so GNOME/Wayland never raises the "Remote Desktop / Allow Remote Interaction"
+prompt, and no remote access is enabled. **Click-through escape:** with `--click-through` on, the window
+ignores clicks (so a game underneath stays usable); the moment you *focus* the replica (alt-tab to it)
+it becomes interactive again, and `c` toggles it off for good — no global shortcut, nothing that
+interrupts a game session.
 
 Check your machine before reporting issues:
 

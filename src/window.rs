@@ -19,6 +19,13 @@ pub struct ReplicaState {
     pub aspect_lock: bool,
     pub crop_mode: bool,
     pub crop_anchor: Option<(f32, f32)>,
+    /// Right-click options menu: shown on demand at `menu_pos`, never covering the window otherwise.
+    pub show_menu: bool,
+    pub menu_pos: (f32, f32),
+    /// Last cursor position in physical pixels (for edge hit-testing + menu placement).
+    pub cursor_px: (f64, f64),
+    /// Whether click-through is the user's desired state (suspended while the window is focused).
+    pub click_through: bool,
     pub last_draw: Instant,
     /// Damage arrived but we throttled the redraw to honor --fps; a deferred redraw is due.
     pub pending: bool,
@@ -36,6 +43,10 @@ impl ReplicaState {
             aspect_lock: opts.aspect_lock,
             crop_mode: false,
             crop_anchor: None,
+            show_menu: false,
+            menu_pos: (0.0, 0.0),
+            cursor_px: (0.0, 0.0),
+            click_through: opts.click_through,
             last_draw: Instant::now(),
             pending: false,
             repaint_at: None,
@@ -62,7 +73,9 @@ impl Replica {
         opts: &Options,
         init_size: (u32, u32),
         title: String,
+        index: usize,
     ) -> R<Replica> {
+        use winit::dpi::LogicalSize;
         use winit::platform::x11::WindowAttributesExtX11;
 
         let attrs = Window::default_attributes()
@@ -71,7 +84,8 @@ impl Replica {
             .with_transparent(true)
             .with_resizable(true)
             .with_window_level(WindowLevel::AlwaysOnTop)
-            .with_inner_size(winit::dpi::LogicalSize::new(init_size.0 as f64, init_size.1 as f64))
+            .with_inner_size(LogicalSize::new(init_size.0 as f64, init_size.1 as f64))
+            .with_position(bottom_right(el, init_size, index))
             .with_x11_visual(gfx.visual_id() as _);
 
         let window = el.create_window(attrs)?;
@@ -133,6 +147,24 @@ impl Replica {
         for s in &self.sources {
             s.destroy(gfx);
         }
+    }
+}
+
+/// Initial position: bottom-right of the primary monitor (YouTube-popup style), cascaded per window.
+fn bottom_right(el: &ActiveEventLoop, size: (u32, u32), index: usize) -> winit::dpi::PhysicalPosition<i32> {
+    use winit::dpi::PhysicalPosition;
+    if let Some(mon) = el.primary_monitor() {
+        let ms = mon.size();
+        let sf = mon.scale_factor();
+        let ww = (size.0 as f64 * sf) as i32;
+        let wh = (size.1 as f64 * sf) as i32;
+        let margin = (24.0 * sf) as i32;
+        let casc = index as i32 * (36.0 * sf) as i32;
+        let x = (ms.width as i32 - ww - margin - casc).max(0);
+        let y = (ms.height as i32 - wh - margin - casc).max(0);
+        PhysicalPosition::new(x, y)
+    } else {
+        PhysicalPosition::new(80, 80)
     }
 }
 

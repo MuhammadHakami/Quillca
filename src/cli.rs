@@ -39,8 +39,10 @@ ACTIONS:
     -V, --version                show version
 
 RUNTIME (per replica window):
-    hover                        control strip (opacity, aspect, crop, close)
-    drag                         move        scroll: resize        Esc/q: close window
+    right-click                  options menu (opacity, aspect, crop, close)
+    drag interior                move the window      drag edge/corner: resize
+    scroll                       resize        Esc / q: close      close all: quit
+    c  (while focused)           toggle click-through (also auto-suspends when you focus the window)
 ";
 
 pub fn parse() -> R<Cli> {
