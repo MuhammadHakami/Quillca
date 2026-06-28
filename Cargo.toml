@@ -11,12 +11,13 @@ categories = ["gui"]
 
 [dependencies]
 egui = "0.35.0"
-egui-winit = { version = "0.35.0", default-features = false, features = ["links", "wayland", "x11"] }
+# X11-only: the app forces the X11/Xwayland backend, so we drop winit/egui-winit Wayland code + deps.
+egui-winit = { version = "0.35.0", default-features = false, features = ["x11"] }
 egui_glow = "0.35.0"
 glow = "0.17.0"
 pico-args = "0.5.0"
 raw-window-handle = "0.6.2"
-winit = "0.30.13"
+winit = { version = "0.30.13", default-features = false, features = ["x11", "rwh_06"] }
 x11rb = { version = "0.13.2", features = ["composite", "damage", "xfixes", "render", "shape"] }
 
 [features]
