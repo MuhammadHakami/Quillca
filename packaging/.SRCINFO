@@ -15,6 +15,6 @@ pkgbase = quillca
 	depends = libxkbcommon-x11
 	depends = gcc-libs
 	source = quillca-0.1.0.tar.gz::https://github.com/MuhammadHakami/Quillca/archive/refs/tags/v0.1.0.tar.gz
-	sha256sums = SKIP
+	sha256sums = e764f66f773f80340b81ad18eb4f80ce05ad3729c50bf991bf6653dbc9a3d79d
 
 pkgname = quillca

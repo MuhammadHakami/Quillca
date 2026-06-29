@@ -9,7 +9,7 @@ license=('Apache-2.0')
 depends=(libglvnd libx11 libxcursor libxrandr libxi libxkbcommon libxkbcommon-x11 gcc-libs)
 makedepends=(cargo)
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('e764f66f773f80340b81ad18eb4f80ce05ad3729c50bf991bf6653dbc9a3d79d')
 # GitHub extracts the tag tarball to <repo>-<version> = Quillca-0.1.0 (repo name, leading v stripped).
 _srcdir="Quillca-$pkgver"
 
