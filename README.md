@@ -112,14 +112,14 @@ Then fully quit and reopen the browser. (A one-time-picker portal path also exis
 
 ## Roadmap
 
-| Status | |
-|--------|--|
-| ✅ **now** | **Linux X11 / Xwayland** — any EWMH desktop (GNOME, KDE Plasma 6+, XFCE, wlroots) |
-| 🛠️ next | **Multiple windows in one** — richer tiled / grid layouts |
-| 🛠️ next | **Wayland-native** capture (xdg-desktop-portal + PipeWire) |
-| 🗺️ later | **Windows** (`Windows.Graphics.Capture`) · **macOS** (`ScreenCaptureKit`) |
+- [x] **Linux · X11 / Xwayland** — any EWMH desktop (GNOME, KDE Plasma 6+, XFCE, wlroots). *Shipping now.*
+- [ ] **Multi-window** — several sources tiled in one window, with richer resizable layouts *(basic `--grid` works today)*.
+- [ ] **Wayland-native capture** — mirror native-Wayland windows directly, via xdg-desktop-portal + PipeWire *(opt-in preview: `--features portal`)*.
+- [ ] **Windows** — capture via `Windows.Graphics.Capture`, behind the same `Capturer` seam.
+- [ ] **macOS** — capture via `ScreenCaptureKit`.
 
-The stack (`winit` + `glow` + `egui`) is already cross-platform — only the capture backend is OS-specific.
+Only the capture backend is OS-specific — the rest of the stack (`winit` + `glow` + `egui`) is already
+cross-platform, so each new platform is additive.
 
 ## How it stays light
 
