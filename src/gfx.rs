@@ -45,18 +45,31 @@ impl Gfx {
     pub fn new(display_ptr: *mut c_void) -> R<Gfx> {
         let egl = unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required() }
             .map_err(|e| format!("load libEGL: {e}"))?;
-        let display = unsafe { egl.get_platform_display(EGL_PLATFORM_X11, display_ptr, &[egl::ATTRIB_NONE]) }
-            .map_err(|e| format!("eglGetPlatformDisplay(X11): {e}"))?;
+        let display =
+            unsafe { egl.get_platform_display(EGL_PLATFORM_X11, display_ptr, &[egl::ATTRIB_NONE]) }
+                .map_err(|e| format!("eglGetPlatformDisplay(X11): {e}"))?;
         egl.initialize(display)?;
         egl.bind_api(egl::OPENGL_API)?;
 
-        let exts = egl.query_string(Some(display), egl::EXTENSIONS).map(cstr).unwrap_or_default();
+        let exts = egl
+            .query_string(Some(display), egl::EXTENSIONS)
+            .map(cstr)
+            .unwrap_or_default();
         let dmabuf_ok = exts.contains("EGL_EXT_image_dma_buf_import");
 
         let attribs = [
-            egl::SURFACE_TYPE, egl::WINDOW_BIT,
-            egl::RENDERABLE_TYPE, egl::OPENGL_BIT,
-            egl::RED_SIZE, 8, egl::GREEN_SIZE, 8, egl::BLUE_SIZE, 8, egl::ALPHA_SIZE, 8,
+            egl::SURFACE_TYPE,
+            egl::WINDOW_BIT,
+            egl::RENDERABLE_TYPE,
+            egl::OPENGL_BIT,
+            egl::RED_SIZE,
+            8,
+            egl::GREEN_SIZE,
+            8,
+            egl::BLUE_SIZE,
+            8,
+            egl::ALPHA_SIZE,
+            8,
             egl::NONE,
         ];
         let mut configs = Vec::with_capacity(32);
@@ -90,8 +103,12 @@ impl Gfx {
     pub fn create_surface(&self, window_xid: u32) -> R<egl::Surface> {
         let attrs = [egl::NONE];
         let s = unsafe {
-            self.egl
-                .create_window_surface(self.display, self.config, window_xid as usize as egl::NativeWindowType, Some(&attrs))?
+            self.egl.create_window_surface(
+                self.display,
+                self.config,
+                window_xid as usize as egl::NativeWindowType,
+                Some(&attrs),
+            )?
         };
         Ok(s)
     }
@@ -105,7 +122,12 @@ impl Gfx {
         if self.current.get() == key {
             return Ok(());
         }
-        self.egl.make_current(self.display, Some(surface), Some(surface), Some(self.context))?;
+        self.egl.make_current(
+            self.display,
+            Some(surface),
+            Some(surface),
+            Some(self.context),
+        )?;
         self.current.set(key);
         Ok(())
     }
@@ -143,24 +165,55 @@ impl Gfx {
         unsafe {
             let t = gl.create_texture()?;
             gl.bind_texture(glow::TEXTURE_2D, Some(t));
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::LINEAR as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MAG_FILTER,
+                glow::LINEAR as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_S,
+                glow::CLAMP_TO_EDGE as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_T,
+                glow::CLAMP_TO_EDGE as i32,
+            );
             gl.bind_texture(glow::TEXTURE_2D, None);
             Ok(t)
         }
     }
 
     /// Import a dma-buf plane as an EGLImage (zero-copy GPU). Caller binds it with `bind_image`.
-    pub fn import_dmabuf(&self, fourcc: u32, w: i32, h: i32, fd: i32, offset: u32, stride: u32, modifier: u64) -> R<egl::Image> {
+    pub fn import_dmabuf(
+        &self,
+        fourcc: u32,
+        w: i32,
+        h: i32,
+        fd: i32,
+        offset: u32,
+        stride: u32,
+        modifier: u64,
+    ) -> R<egl::Image> {
         let mut a: Vec<egl::Attrib> = vec![
-            egl::WIDTH as egl::Attrib, w as egl::Attrib,
-            egl::HEIGHT as egl::Attrib, h as egl::Attrib,
-            DRM_FOURCC, fourcc as egl::Attrib,
-            PLANE0_FD, fd as egl::Attrib,
-            PLANE0_OFFSET, offset as egl::Attrib,
-            PLANE0_PITCH, stride as egl::Attrib,
+            egl::WIDTH as egl::Attrib,
+            w as egl::Attrib,
+            egl::HEIGHT as egl::Attrib,
+            h as egl::Attrib,
+            DRM_FOURCC,
+            fourcc as egl::Attrib,
+            PLANE0_FD,
+            fd as egl::Attrib,
+            PLANE0_OFFSET,
+            offset as egl::Attrib,
+            PLANE0_PITCH,
+            stride as egl::Attrib,
         ];
         if modifier != MOD_INVALID {
             a.push(PLANE0_MOD_LO);
@@ -171,14 +224,18 @@ impl Gfx {
         a.push(egl::ATTRIB_NONE);
         let no_ctx = unsafe { egl::Context::from_ptr(egl::NO_CONTEXT) };
         let no_buf = unsafe { egl::ClientBuffer::from_ptr(ptr::null_mut()) };
-        let image = self.egl.create_image(self.display, no_ctx, EGL_LINUX_DMA_BUF_EXT, no_buf, &a)?;
+        let image =
+            self.egl
+                .create_image(self.display, no_ctx, EGL_LINUX_DMA_BUF_EXT, no_buf, &a)?;
         Ok(image)
     }
 
     /// Point a texture at an EGLImage (zero-copy). Cheap; do it each frame the source changes.
     pub fn bind_image(&self, tex: glow::Texture, image: egl::Image) -> R<()> {
         let gl = self.gl.as_ref().ok_or("gl")?;
-        let it = self.image_target.ok_or("glEGLImageTargetTexture2DOES unavailable")?;
+        let it = self
+            .image_target
+            .ok_or("glEGLImageTargetTexture2DOES unavailable")?;
         unsafe {
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
             it(GL_TEXTURE_2D, image.as_ptr() as *const c_void);
@@ -195,7 +252,17 @@ impl Gfx {
         let Some(gl) = &self.gl else { return };
         unsafe {
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w, h, 0, glow::BGRA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                w,
+                h,
+                0,
+                glow::BGRA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
         }
     }
 
@@ -203,7 +270,17 @@ impl Gfx {
         let Some(gl) = &self.gl else { return };
         unsafe {
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-            gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, w, h, glow::BGRA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(data)));
+            gl.tex_sub_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                0,
+                0,
+                w,
+                h,
+                glow::BGRA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(data)),
+            );
         }
     }
 
@@ -225,8 +302,17 @@ impl Gfx {
         }
     }
 
-    pub fn draw_tex(&self, vp: (i32, i32, i32, i32), tex: glow::Texture, region: Region, opacity: f32, flip_y: bool) {
-        let (Some(gl), Some(q)) = (&self.gl, &self.quad) else { return };
+    pub fn draw_tex(
+        &self,
+        vp: (i32, i32, i32, i32),
+        tex: glow::Texture,
+        region: Region,
+        opacity: f32,
+        flip_y: bool,
+    ) {
+        let (Some(gl), Some(q)) = (&self.gl, &self.quad) else {
+            return;
+        };
         unsafe {
             gl.viewport(vp.0, vp.1, vp.2, vp.3);
             gl.use_program(Some(q.program));
@@ -295,7 +381,9 @@ impl Quad {
             gl.attach_shader(program, fs);
             gl.link_program(program);
             if !gl.get_program_link_status(program) {
-                return Err(format!("link quad program: {}", gl.get_program_info_log(program)).into());
+                return Err(
+                    format!("link quad program: {}", gl.get_program_info_log(program)).into(),
+                );
             }
             gl.delete_shader(vs);
             gl.delete_shader(fs);
@@ -339,16 +427,27 @@ pub struct EglCaps {
 pub fn egl_capability(display_ptr: *mut c_void) -> R<EglCaps> {
     let egl = unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required() }
         .map_err(|e| format!("load libEGL: {e}"))?;
-    let display = unsafe { egl.get_platform_display(EGL_PLATFORM_X11, display_ptr, &[egl::ATTRIB_NONE]) }
-        .map_err(|e| format!("eglGetPlatformDisplay: {e}"))?;
+    let display =
+        unsafe { egl.get_platform_display(EGL_PLATFORM_X11, display_ptr, &[egl::ATTRIB_NONE]) }
+            .map_err(|e| format!("eglGetPlatformDisplay: {e}"))?;
     egl.initialize(display)?;
     egl.bind_api(egl::OPENGL_API)?;
-    let qs = |n| egl.query_string(Some(display), n).map(cstr).unwrap_or_default();
+    let qs = |n| {
+        egl.query_string(Some(display), n)
+            .map(cstr)
+            .unwrap_or_default()
+    };
     let exts = qs(egl::EXTENSIONS);
     let dmabuf_import = exts.contains("EGL_EXT_image_dma_buf_import");
 
     let renderer = (|| {
-        let attribs = [egl::SURFACE_TYPE, egl::PBUFFER_BIT, egl::RENDERABLE_TYPE, egl::OPENGL_BIT, egl::NONE];
+        let attribs = [
+            egl::SURFACE_TYPE,
+            egl::PBUFFER_BIT,
+            egl::RENDERABLE_TYPE,
+            egl::OPENGL_BIT,
+            egl::NONE,
+        ];
         let cfg = egl.choose_first_config(display, &attribs).ok()??;
         let ctx = egl.create_context(display, cfg, None, &[egl::NONE]).ok()?;
         egl.make_current(display, None, None, Some(ctx)).ok()?;
@@ -363,5 +462,10 @@ pub fn egl_capability(display_ptr: *mut c_void) -> R<EglCaps> {
         Some(r)
     })();
 
-    Ok(EglCaps { vendor: qs(egl::VENDOR), version: qs(egl::VERSION), renderer, dmabuf_import })
+    Ok(EglCaps {
+        vendor: qs(egl::VENDOR),
+        version: qs(egl::VERSION),
+        renderer,
+        dmabuf_import,
+    })
 }

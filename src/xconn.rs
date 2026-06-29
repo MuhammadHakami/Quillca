@@ -44,14 +44,25 @@ impl Xconn {
         conn.composite_query_version(0, 4)?.reply()?;
         conn.damage_query_version(1, 1)?.reply()?;
         let atoms = Atoms::new(&conn)?.reply()?;
-        Ok(Xconn { conn: Arc::new(conn), root, atoms })
+        Ok(Xconn {
+            conn: Arc::new(conn),
+            root,
+            atoms,
+        })
     }
 
     /// All managed top-level windows (EWMH `_NET_CLIENT_LIST`).
     pub fn client_list(&self) -> R<Vec<Window>> {
         let r = self
             .conn
-            .get_property(false, self.root, self.atoms._NET_CLIENT_LIST, AtomEnum::WINDOW, 0, u32::MAX)?
+            .get_property(
+                false,
+                self.root,
+                self.atoms._NET_CLIENT_LIST,
+                AtomEnum::WINDOW,
+                0,
+                u32::MAX,
+            )?
             .reply()?;
         Ok(r.value32().map(|it| it.collect()).unwrap_or_default())
     }
@@ -68,7 +79,11 @@ impl Xconn {
         wins.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
         println!("{:<12}  {:>9}  {}", "ID", "SIZE", "TITLE");
         for w in wins {
-            let title = if w.title.is_empty() { "(untitled)" } else { &w.title };
+            let title = if w.title.is_empty() {
+                "(untitled)"
+            } else {
+                &w.title
+            };
             println!("0x{:08x}  {:>4}x{:<4}  {}", w.id, w.w, w.h, title);
         }
         Ok(())
@@ -78,7 +93,12 @@ impl Xconn {
         let mut out = Vec::new();
         for id in self.client_list()? {
             let (w, h) = self.geometry(id).unwrap_or((0, 0));
-            out.push(WinInfo { id, title: self.title(id), w, h });
+            out.push(WinInfo {
+                id,
+                title: self.title(id),
+                w,
+                h,
+            });
         }
         Ok(out)
     }
@@ -89,7 +109,10 @@ impl Xconn {
             (self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING),
             (self.atoms.WM_NAME, AtomEnum::STRING.into()),
         ] {
-            if let Ok(reply) = self.conn.get_property(false, w, atom, ty, 0, 1024).and_then(|c| Ok(c.reply()))
+            if let Ok(reply) = self
+                .conn
+                .get_property(false, w, atom, ty, 0, 1024)
+                .and_then(|c| Ok(c.reply()))
             {
                 if let Ok(p) = reply {
                     if !p.value.is_empty() {
@@ -125,7 +148,16 @@ impl Xconn {
         let cursor = self.crosshair_cursor().unwrap_or(NONE);
         let grab = self
             .conn
-            .grab_pointer(false, self.root, EventMask::BUTTON_PRESS, GrabMode::ASYNC, GrabMode::ASYNC, NONE, cursor, CURRENT_TIME)?
+            .grab_pointer(
+                false,
+                self.root,
+                EventMask::BUTTON_PRESS,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+                NONE,
+                cursor,
+                CURRENT_TIME,
+            )?
             .reply()?;
         if grab.status != GrabStatus::SUCCESS {
             if cursor != NONE {
@@ -137,7 +169,7 @@ impl Xconn {
             if let x11rb::protocol::Event::ButtonPress(ev) = self.conn.wait_for_event()? {
                 break match ev.detail {
                     1 => self.window_at(ev.root_x as i32, ev.root_y as i32), // left click picks
-                    _ => None,                                               // any other button cancels
+                    _ => None, // any other button cancels
                 };
             }
         };
@@ -158,7 +190,9 @@ impl Xconn {
         }
         wins.iter().rev().copied().find(|&w| {
             self.abs_geom(w)
-                .map(|(wx, wy, ww, wh)| x >= wx && x < wx + ww as i32 && y >= wy && y < wy + wh as i32)
+                .map(|(wx, wy, ww, wh)| {
+                    x >= wx && x < wx + ww as i32 && y >= wy && y < wy + wh as i32
+                })
                 .unwrap_or(false)
         })
     }
@@ -166,7 +200,12 @@ impl Xconn {
     /// Absolute (root-relative) position and size of a window.
     fn abs_geom(&self, w: Window) -> Option<(i32, i32, u16, u16)> {
         let g = self.conn.get_geometry(w).ok()?.reply().ok()?;
-        let t = self.conn.translate_coordinates(w, self.root, 0, 0).ok()?.reply().ok()?;
+        let t = self
+            .conn
+            .translate_coordinates(w, self.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
         Some((t.dst_x as i32, t.dst_y as i32, g.width, g.height))
     }
 
@@ -192,7 +231,14 @@ impl Xconn {
     /// Windows bottom-to-top (EWMH stacking). Empty if the WM doesn't publish it.
     pub fn client_list_stacking(&self) -> Vec<Window> {
         self.conn
-            .get_property(false, self.root, self.atoms._NET_CLIENT_LIST_STACKING, AtomEnum::WINDOW, 0, u32::MAX)
+            .get_property(
+                false,
+                self.root,
+                self.atoms._NET_CLIENT_LIST_STACKING,
+                AtomEnum::WINDOW,
+                0,
+                u32::MAX,
+            )
             .ok()
             .and_then(|c| c.reply().ok())
             .and_then(|r| r.value32().map(|it| it.collect()))
@@ -211,7 +257,6 @@ impl Xconn {
         let _ = self.conn.close_font(font);
         Some(cursor)
     }
-
 }
 
 /// `--list` entry point.

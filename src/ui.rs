@@ -30,7 +30,7 @@ pub fn build(ctx: &egui::Context, st: &mut ReplicaState, title: &str) -> UiActio
                     ui.add(egui::Slider::new(&mut st.opacity, 0.05..=1.0).text("opacity"));
                     ui.checkbox(&mut st.aspect_lock, "keep aspect ratio");
                     ui.checkbox(&mut st.click_through, "click-through (pass clicks beneath)")
-                        .on_hover_text("Applies when the window is unfocused; focus it again to interact.");
+                        .on_hover_text("Takes effect when you close this menu. To turn it back off, alt-tab to the window and press `c`.");
                     if ui.selectable_label(st.crop_mode, "crop region (drag)").clicked() {
                         st.crop_mode = !st.crop_mode;
                         st.crop_anchor = None;
@@ -111,12 +111,52 @@ fn crop_overlay(ctx: &egui::Context, st: &mut ReplicaState) {
                     .sanitized();
                 }
             }
+            // Commit on release: apply the crop and leave crop mode (one drag = one crop).
+            if resp.drag_stopped() {
+                st.crop_anchor = None;
+                st.crop_mode = false;
+            }
             let r = st.region;
             let rect = egui::Rect::from_min_size(
-                egui::pos2(screen.left() + r.x * screen.width(), screen.top() + r.y * screen.height()),
+                egui::pos2(
+                    screen.left() + r.x * screen.width(),
+                    screen.top() + r.y * screen.height(),
+                ),
                 egui::vec2(r.w * screen.width(), r.h * screen.height()),
             );
-            ui.painter().rect_stroke(
+            // Dim everything outside the selection so the crop region reads clearly while dragging.
+            let painter = ui.painter();
+            let shade = egui::Color32::from_black_alpha(120);
+            painter.rect_filled(
+                egui::Rect::from_min_max(screen.left_top(), egui::pos2(screen.right(), rect.top())),
+                0.0,
+                shade,
+            );
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(screen.left(), rect.bottom()),
+                    screen.right_bottom(),
+                ),
+                0.0,
+                shade,
+            );
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(screen.left(), rect.top()),
+                    egui::pos2(rect.left(), rect.bottom()),
+                ),
+                0.0,
+                shade,
+            );
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.right(), rect.top()),
+                    egui::pos2(screen.right(), rect.bottom()),
+                ),
+                0.0,
+                shade,
+            );
+            painter.rect_stroke(
                 rect,
                 2.0,
                 egui::Stroke::new(2.0, egui::Color32::from_rgb(0xC8, 0x9B, 0x6A)),

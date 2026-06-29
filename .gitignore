@@ -1,3 +1,20 @@
+# Rust build output
 /target
-*.swp
+
+# rustfmt / backup files
+**/*.rs.bk
+
+# Personal capture evidence (dev screenshots; showcase shots live in docs/screenshots/)
 docs/evidence/
+
+# Editors
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+*.iml
+
+# OS cruft
+.DS_Store
+Thumbs.db

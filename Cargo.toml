@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2024"
 description = "Live always-on-top window replica (picture-in-picture clone) for Linux — featherlight, zero-copy."
 license = "Apache-2.0"
-repository = "https://github.com/mohhakami/quillca"
+repository = "https://github.com/MuhammadHakami/Quillca"
+homepage = "https://github.com/MuhammadHakami/Quillca"
 readme = "README.md"
 keywords = ["always-on-top", "pip", "window", "mirror", "x11"]
 categories = ["gui"]
@@ -21,12 +22,19 @@ raw-window-handle = "0.6.2"
 winit = { version = "0.30.13", default-features = false, features = ["x11", "rwh_06"] }
 x11rb = { version = "0.13.2", features = ["composite", "damage", "xfixes", "render", "shape", "shm", "dri3"] }
 
+# Wayland capture (feature `portal`). ashpd: no default features + async-io so pollster::block_on drives
+# the portal handshake without a tokio runtime. CPU frames (MAP_BUFFERS) feed the existing update_bgra path.
+ashpd = { version = "0.13", default-features = false, features = ["screencast", "async-io"], optional = true }
+pipewire = { version = "0.10", optional = true }
+pollster = { version = "0.4", optional = true }
+
 [features]
+# Portal is OPT-IN. The default build is lean X11-only and can NEVER show a desktop dialog. Native-
+# Wayland capture is only possible via xdg-desktop-portal, which ALWAYS shows a one-time "choose what
+# to share" picker — so it lives behind this feature for users who accept that. Build it with
+# `cargo build --release --features portal` and select it at runtime with `--backend portal`.
 default = []
-# Linux-Wayland capture via xdg-desktop-portal + PipeWire. Opt-in: heavier deps, needed only where
-# the X11 backend can't see native-Wayland windows / NVIDIA-Xwayland refuses the pixmap import.
-# Deps are wired in capture/portal.rs when the backend is implemented (probe-driven).
-portal = []
+portal = ["dep:ashpd", "dep:pipewire", "dep:pollster"]
 
 [profile.release]
 opt-level = 3

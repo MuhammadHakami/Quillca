@@ -18,6 +18,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::utils::RawFdContainer;
 
 use crate::R;
+use crate::config::Region;
 use crate::gfx::Gfx;
 
 // System V shared memory (XShm fallback path).
@@ -58,7 +59,9 @@ struct Shm {
 enum Mode {
     /// EGLImages cached by dma-buf inode — a flipping source reuses 2-3 imports instead of creating a
     /// new EGLImage every frame, so cost is ~flat regardless of fps.
-    Dmabuf { cache: Vec<(u64, egl::Image, RawFdContainer)> },
+    Dmabuf {
+        cache: Vec<(u64, egl::Image, RawFdContainer)>,
+    },
     Shm(Shm),
 }
 
@@ -71,13 +74,22 @@ pub struct Source {
     pub width: u16,
     pub height: u16,
     pub y_inverted: bool,
+    /// Sub-rectangle of the pixmap that is actual content — excludes client-side-decoration shadow
+    /// margins (`_GTK_FRAME_EXTENTS`), which are part of the pixmap and would otherwise show as a black
+    /// border in the mirror. `Region::FULL` when the window has no CSD margins.
+    content: Region,
     fourcc: u32,
     mode: Mode,
     redirected_by_us: bool,
 }
 
 impl Source {
-    pub fn new(conn: Arc<RustConnection>, gfx: &Gfx, window: u32, compositor_active: bool) -> R<Source> {
+    pub fn new(
+        conn: Arc<RustConnection>,
+        gfx: &Gfx,
+        window: u32,
+        compositor_active: bool,
+    ) -> R<Source> {
         conn.change_window_attributes(
             window,
             &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
@@ -95,7 +107,12 @@ impl Source {
         if depth != 24 && depth != 32 {
             return Err(format!("unsupported source depth {depth}").into());
         }
-        let fourcc = if depth == 32 { DRM_ARGB8888 } else { DRM_XRGB8888 };
+        let fourcc = if depth == 32 {
+            DRM_ARGB8888
+        } else {
+            DRM_XRGB8888
+        };
+        let content = content_region(&conn, window, width, height);
         let pixmap = name_pixmap(&conn, window)?;
         let texture = gfx.create_texture()?;
 
@@ -114,6 +131,7 @@ impl Source {
             width,
             height,
             y_inverted: true,
+            content,
             fourcc,
             mode,
             redirected_by_us,
@@ -133,14 +151,38 @@ impl Source {
 
     /// Re-import the source's current GPU buffer (zero-copy) into the texture. Called each rendered
     /// frame while the source is live — cheap (~0.2 ms), so the mirror tracks the source's own rate.
+    /// If the import fails (the source reallocated its backing pixmap), re-sync once and retry, so a
+    /// stale named-pixmap self-heals instead of freezing the mirror.
     pub fn capture(&mut self, gfx: &Gfx) -> R<()> {
         let _ = self.ack_damage(); // re-arm so we keep getting "source changed" signals
-        let is_dmabuf = matches!(self.mode, Mode::Dmabuf { .. });
-        if is_dmabuf {
-            self.capture_dmabuf(gfx)?;
-        } else {
-            self.capture_shm(gfx)?;
+        // Re-name to the window's CURRENT backing buffer every frame. A NameWindowPixmap handle is a
+        // *snapshot*: it goes stale the moment the source flips/reallocs its buffer (after a video
+        // starts, a minimize/restore, a workspace move...), which silently freezes the mirror with no X
+        // error. The re-name is cheap — composite_name + free are void requests that piggyback on the
+        // dri3 round-trip we already make, and an in-place source yields the same dma-buf (same inode →
+        // the EGLImage cache is reused, so no extra GPU work).
+        let _ = self.refresh_pixmap();
+        if self.capture_once(gfx).is_err() {
+            self.resync(gfx)?; // last resort: full re-name (with geometry) + capture
         }
+        Ok(())
+    }
+
+    fn capture_once(&mut self, gfx: &Gfx) -> R<()> {
+        if matches!(self.mode, Mode::Dmabuf { .. }) {
+            self.capture_dmabuf(gfx)
+        } else {
+            self.capture_shm(gfx)
+        }
+    }
+
+    /// Point `pixmap` at the window's current backing buffer (cheap; no round-trip — ordered after on
+    /// the same connection, and dri3/shm will surface any error so `capture` can fall back to `resync`).
+    fn refresh_pixmap(&mut self) -> R<()> {
+        let new = self.conn.generate_id()?;
+        self.conn.composite_name_window_pixmap(self.window, new)?;
+        let old = std::mem::replace(&mut self.pixmap, new);
+        let _ = self.conn.free_pixmap(old);
         Ok(())
     }
 
@@ -154,13 +196,23 @@ impl Source {
         let stride = r.strides.first().copied().unwrap_or(0);
         let offset = r.offsets.first().copied().unwrap_or(0);
         let (fourcc, tex) = (self.fourcc, self.texture);
-        let Mode::Dmabuf { cache } = &mut self.mode else { return Ok(()) };
+        let Mode::Dmabuf { cache } = &mut self.mode else {
+            return Ok(());
+        };
 
         if let Some((_, img, _)) = cache.iter().find(|(i, _, _)| *i == ino && ino != 0) {
             // Same buffer as a previous frame — reuse its EGLImage; the fresh fd in `buf` just drops.
             gfx.bind_image(tex, *img)?;
         } else {
-            let image = gfx.import_dmabuf(fourcc, r.width as i32, r.height as i32, buf.as_raw_fd(), offset, stride, r.modifier)?;
+            let image = gfx.import_dmabuf(
+                fourcc,
+                r.width as i32,
+                r.height as i32,
+                buf.as_raw_fd(),
+                offset,
+                stride,
+                r.modifier,
+            )?;
             gfx.bind_image(tex, image)?;
             cache.push((ino, image, buf)); // keep the fd alive while the image references it
             while cache.len() > 8 {
@@ -173,9 +225,21 @@ impl Source {
 
     fn capture_shm(&mut self, gfx: &Gfx) -> R<()> {
         let (w, h) = (self.width, self.height);
-        let Mode::Shm(shm) = &self.mode else { return Ok(()) };
+        let Mode::Shm(shm) = &self.mode else {
+            return Ok(());
+        };
         self.conn
-            .shm_get_image(self.pixmap, 0, 0, w, h, !0u32, ImageFormat::Z_PIXMAP.into(), shm.seg, 0)?
+            .shm_get_image(
+                self.pixmap,
+                0,
+                0,
+                w,
+                h,
+                !0u32,
+                ImageFormat::Z_PIXMAP.into(),
+                shm.seg,
+                0,
+            )?
             .reply()?;
         let len = (w as usize) * (h as usize) * BPP;
         debug_assert!(len <= shm.cap);
@@ -184,12 +248,19 @@ impl Source {
         Ok(())
     }
 
-    pub fn on_resize(&mut self, gfx: &Gfx) -> R<()> {
-        let _ = self.conn.free_pixmap(self.pixmap);
+    /// Re-name against the window's *current* backing pixmap and re-capture. Called on resize AND on
+    /// remap (MapNotify): an unmap/remap (minimize/restore, workspace move, the app recreating its
+    /// surface) gives the window a brand-new pixmap, leaving our old `NameWindowPixmap` handle pointing
+    /// at orphaned, frozen content. Failure-safe: name the new pixmap *before* freeing the old, so a
+    /// transient failure (e.g. the window not yet viewable) leaves the existing handle intact.
+    pub fn resync(&mut self, gfx: &Gfx) -> R<()> {
         let (w, h, _d) = geom(&self.conn, self.window)?;
+        let new_pixmap = name_pixmap(&self.conn, self.window)?;
+        let _ = self.conn.free_pixmap(self.pixmap);
+        self.pixmap = new_pixmap;
         self.width = w;
         self.height = h;
-        self.pixmap = name_pixmap(&self.conn, self.window)?;
+        self.content = content_region(&self.conn, self.window, w, h);
         match &mut self.mode {
             // Old buffers belong to the old pixmap — drop their cached images.
             Mode::Dmabuf { cache } => {
@@ -206,8 +277,7 @@ impl Source {
                 gfx.alloc_texture(self.texture, w as i32, h as i32);
             }
         }
-        self.capture(gfx)?;
-        Ok(())
+        self.capture_once(gfx)
     }
 
     pub fn ack_damage(&self) -> R<()> {
@@ -215,8 +285,16 @@ impl Source {
         Ok(())
     }
 
+    /// Content sub-rectangle (excludes CSD shadow margins).
+    pub fn content_rect(&self) -> Region {
+        self.content
+    }
+
     pub fn aspect(&self) -> f32 {
-        self.width.max(1) as f32 / self.height.max(1) as f32
+        // Aspect of the *content*, so keep-aspect resize doesn't distort by counting shadow margins.
+        let cw = (self.width as f32 * self.content.w).max(1.0);
+        let ch = (self.height as f32 * self.content.h).max(1.0);
+        cw / ch
     }
 
     pub fn destroy(&self, gfx: &Gfx) {
@@ -232,14 +310,22 @@ impl Source {
         let _ = self.conn.damage_destroy(self.damage);
         let _ = self.conn.free_pixmap(self.pixmap);
         if self.redirected_by_us {
-            let _ = self.conn.composite_unredirect_window(self.window, Redirect::AUTOMATIC);
+            let _ = self
+                .conn
+                .composite_unredirect_window(self.window, Redirect::AUTOMATIC);
         }
         let _ = self.conn.flush();
     }
 }
 
 /// Fetch the pixmap's dma-buf (plane 0), import as EGLImage, bind to `texture`. Returns (image, fds).
-fn new_shm_mode(conn: &RustConnection, gfx: &Gfx, texture: glow::Texture, w: u16, h: u16) -> R<Mode> {
+fn new_shm_mode(
+    conn: &RustConnection,
+    gfx: &Gfx,
+    texture: glow::Texture,
+    w: u16,
+    h: u16,
+) -> R<Mode> {
     conn.shm_query_version()?.reply()?;
     let shm = attach_shm(conn, (w as usize) * (h as usize) * BPP)?;
     gfx.alloc_texture(texture, w as i32, h as i32);
@@ -258,6 +344,46 @@ fn geom(conn: &RustConnection, window: u32) -> R<(u16, u16, u8)> {
     Ok((g.width.max(1), g.height.max(1), g.depth))
 }
 
+/// Content rect inside the pixmap, excluding client-side-decoration shadow margins. GTK/Chromium apps
+/// publish these invisible margins in `_GTK_FRAME_EXTENTS` (left, right, top, bottom) and bake them into
+/// the window pixmap — so without this they'd mirror as a black border. (`_NET_FRAME_EXTENTS` is the
+/// WM's own decoration, drawn *outside* the pixmap, so it must NOT be cropped.)
+fn content_region(conn: &RustConnection, window: u32, w: u16, h: u16) -> Region {
+    let extents = (|| -> Option<(u32, u32, u32, u32)> {
+        let atom = conn
+            .intern_atom(false, b"_GTK_FRAME_EXTENTS")
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        if atom == x11rb::NONE {
+            return None;
+        }
+        let r = conn
+            .get_property(false, window, atom, AtomEnum::CARDINAL, 0, 4)
+            .ok()?
+            .reply()
+            .ok()?;
+        let v: Vec<u32> = r.value32()?.collect();
+        match v[..] {
+            [l, ri, t, b] => Some((l, ri, t, b)),
+            _ => None,
+        }
+    })();
+    match extents {
+        Some((l, ri, t, b)) if (w as u32) > l + ri && (h as u32) > t + b => {
+            let (wf, hf) = (w as f32, h as f32);
+            Region {
+                x: l as f32 / wf,
+                y: t as f32 / hf,
+                w: (w as u32 - l - ri) as f32 / wf,
+                h: (h as u32 - t - b) as f32 / hf,
+            }
+        }
+        _ => Region::FULL,
+    }
+}
+
 fn attach_shm(conn: &RustConnection, size: usize) -> R<Shm> {
     let size = size.max(BPP);
     let id = unsafe { shmget(IPC_PRIVATE, size, IPC_CREAT | 0o600) };
@@ -273,7 +399,12 @@ fn attach_shm(conn: &RustConnection, size: usize) -> R<Shm> {
     conn.shm_attach(seg, id as u32, false)?;
     conn.flush()?;
     unsafe { shmctl(id, IPC_RMID, std::ptr::null_mut()) };
-    Ok(Shm { seg, id, addr: addr as *mut u8, cap: size })
+    Ok(Shm {
+        seg,
+        id,
+        addr: addr as *mut u8,
+        cap: size,
+    })
 }
 
 fn detach_shm(conn: &RustConnection, shm: &Shm) {

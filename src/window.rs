@@ -8,7 +8,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowLevel};
 
 use crate::R;
-use crate::capture::x11::Source;
+use crate::capture::Source;
 use crate::config::{Options, Region};
 use crate::gfx::Gfx;
 
@@ -26,8 +26,10 @@ pub struct ReplicaState {
     pub menu_windows: Vec<(u32, String)>,
     /// Last cursor position in physical pixels (for edge hit-testing + menu placement).
     pub cursor_px: (f64, f64),
-    /// Whether click-through is the user's desired state (suspended while the window is focused).
+    /// Whether clicks pass through the window to whatever is beneath.
     pub click_through: bool,
+    /// Hittest state currently applied to the window (to detect menu-checkbox toggles).
+    pub ct_applied: bool,
     pub last_draw: Instant,
     /// Source is considered "live" until this instant (refreshed on each damage). While live we redraw
     /// on the --fps timer, re-importing the source's current GPU buffer; after it lapses we idle at 0%.
@@ -51,6 +53,7 @@ impl ReplicaState {
             menu_windows: Vec::new(),
             cursor_px: (0.0, 0.0),
             click_through: opts.click_through,
+            ct_applied: opts.click_through,
             last_draw: Instant::now(),
             active_until: Instant::now() + Duration::from_millis(500), // render briefly at startup
             repaint_at: None,
@@ -126,7 +129,7 @@ impl Replica {
 
     /// Does this replica hold a source for the given X11 window?
     pub fn has_source(&self, window: u32) -> bool {
-        self.sources.iter().any(|s| s.window == window)
+        self.sources.iter().any(|s| s.x11_window() == Some(window))
     }
 
     /// GL viewport rectangles (bottom-left origin) for each source in the current framebuffer.
@@ -157,7 +160,11 @@ impl Replica {
 }
 
 /// Initial position: bottom-right of the primary monitor (YouTube-popup style), cascaded per window.
-fn bottom_right(el: &ActiveEventLoop, size: (u32, u32), index: usize) -> winit::dpi::PhysicalPosition<i32> {
+fn bottom_right(
+    el: &ActiveEventLoop,
+    size: (u32, u32),
+    index: usize,
+) -> winit::dpi::PhysicalPosition<i32> {
     use winit::dpi::PhysicalPosition;
     if let Some(mon) = el.primary_monitor() {
         let ms = mon.size();

@@ -20,7 +20,7 @@ USAGE:
 TARGETS (repeatable):
     --id <xid>                   replicate window by id (decimal or 0x-hex; see --list)
     --title <substr>             replicate first window whose title contains <substr>
-    --pick                       click a window to pick it (may prompt on GNOME/Wayland)
+    --pick                       click a window to pick it (Wayland sessions may show a portal prompt)
 
 OPTIONS:
     --backend <auto|x11|portal>  capture backend (default: auto)
@@ -30,6 +30,7 @@ OPTIONS:
     --grid                       tile all targets inside ONE window instead of separate windows
     --click-through              clicks pass through the replica to whatever is beneath (set at launch)
     --no-aspect                  allow free resize (default keeps the source aspect ratio)
+    --no-restore                 portal: always show the screen picker; never read/write the restore token
     --debug                      log to stderr
 
 ACTIONS:
@@ -42,8 +43,9 @@ RUNTIME (per replica window):
     right-click                  options menu (opacity, aspect, crop, close)
     drag interior                move the window      drag edge/corner: resize
     scroll                       resize        Esc / q: close      close all: quit
-    arrow / n / p                switch source — cycle between browser windows
-    c  (while focused)           toggle click-through (also auto-suspends when you focus the window)
+    arrow / n / p                switch source — cycle between windows
+    right-click -> crop          then drag a rectangle over the source; release crops to it
+    c                            toggle click-through (alt-tab to the window + c to turn it back off)
 ";
 
 pub fn parse() -> R<Cli> {
@@ -81,6 +83,7 @@ pub fn parse() -> R<Cli> {
     o.click_through = a.contains("--click-through");
     o.aspect_lock = !a.contains("--no-aspect");
     o.debug = a.contains("--debug");
+    o.restore_token = !a.contains("--no-restore");
 
     for id in a.values_from_fn("--id", parse_xid)? {
         o.targets.push(Target::Id(id));
@@ -88,7 +91,9 @@ pub fn parse() -> R<Cli> {
     for t in a.values_from_str::<_, String>("--title")? {
         o.targets.push(Target::Title(t));
     }
-    let pick_count = a.values_from_fn("--pick", |_| Ok::<_, std::convert::Infallible>(()))?.len();
+    let pick_count = a
+        .values_from_fn("--pick", |_| Ok::<_, std::convert::Infallible>(()))?
+        .len();
     for _ in 0..pick_count {
         o.targets.push(Target::Pick);
     }
@@ -117,12 +122,22 @@ fn parse_xid(s: &str) -> Result<u32, String> {
 fn parse_region(s: &str) -> Result<Region, String> {
     let p: Vec<f32> = s
         .split(',')
-        .map(|t| t.trim().parse::<f32>().map_err(|_| format!("invalid region number in '{s}'")))
+        .map(|t| {
+            t.trim()
+                .parse::<f32>()
+                .map_err(|_| format!("invalid region number in '{s}'"))
+        })
         .collect::<Result<_, _>>()?;
     if p.len() != 4 {
         return Err(format!("region must be x,y,w,h (got '{s}')"));
     }
-    Ok(Region { x: p[0], y: p[1], w: p[2], h: p[3] }.sanitized())
+    Ok(Region {
+        x: p[0],
+        y: p[1],
+        w: p[2],
+        h: p[3],
+    }
+    .sanitized())
 }
 
 #[cfg(test)]
