@@ -5,27 +5,37 @@ pkgrel=1
 pkgdesc="Live always-on-top window replica (picture-in-picture clone) for Linux"
 arch=('x86_64')
 url="https://github.com/MuhammadHakami/Quillca"
-license=('Apache')
+license=('Apache-2.0')
 depends=(libglvnd libx11 libxcursor libxrandr libxi libxkbcommon libxkbcommon-x11 gcc-libs)
 makedepends=(cargo)
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
+# GitHub extracts the tag tarball to <repo>-<version> = Quillca-0.1.0 (repo name, leading v stripped).
+_srcdir="Quillca-$pkgver"
 
 prepare() {
-	cd "$pkgname-$pkgver"
+	cd "$_srcdir"
 	export RUSTUP_TOOLCHAIN=stable
 	cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-	cd "$pkgname-$pkgver"
+	cd "$_srcdir"
 	export RUSTUP_TOOLCHAIN=stable
 	export CARGO_TARGET_DIR=target
+	# Default (X11-only) build: lean, no clang/libpipewire build deps. The Wayland portal backend is
+	# opt-in (`--features portal`) and intentionally not shipped in the binary package.
 	cargo build --frozen --release
 }
 
+check() {
+	cd "$_srcdir"
+	export RUSTUP_TOOLCHAIN=stable
+	cargo test --frozen --release
+}
+
 package() {
-	cd "$pkgname-$pkgver"
+	cd "$_srcdir"
 	install -Dm755 target/release/quillca "$pkgdir/usr/bin/quillca"
 	install -Dm644 packaging/quillca.desktop "$pkgdir/usr/share/applications/quillca.desktop"
 	install -Dm644 assets/quillca.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/quillca.svg"
@@ -40,8 +50,8 @@ package() {
 #   - add  provides=('quillca')  and  conflicts=('quillca')
 #   - makedepends=(cargo git)
 #   - source=("git+$url.git")   sha256sums=('SKIP')
-#   - drop the v$pkgver tarball; in prepare()/build()/package() use
-#     cd "$pkgname" (the cloned dir name) instead of "$pkgname-$pkgver"
+#   - drop the v$pkgver tarball + _srcdir; in prepare()/build()/check()/package()
+#     use  cd "$pkgname"  (the cloned dir name, i.e. quillca-git) instead of "$_srcdir"
 #   - add a pkgver() function:
 #       pkgver() {
 #       	cd "$pkgname"
